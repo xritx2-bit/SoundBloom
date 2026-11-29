@@ -4,12 +4,18 @@ import 'dart:io';
 import 'package:app_core/app_core.dart';
 import 'package:audio_engine/audio_engine.dart';
 import 'package:audio_output/audio_output.dart';
+import 'package:audio_studio/audio_studio.dart';
+import 'package:discovery_engine/discovery_engine.dart';
+import 'package:dsp_engine/dsp_engine.dart';
 import 'package:flutter/material.dart';
+import 'package:immersive_engine/immersive_engine.dart';
 import 'package:local_storage/local_storage.dart';
 import 'package:music_library/music_library.dart';
+import 'package:music_providers/music_providers.dart';
 import 'package:path/path.dart' as p;
 import 'package:playback_clock/playback_clock.dart';
 import 'package:playback_state/playback_state.dart';
+import 'package:theme_studio/theme_studio.dart';
 
 enum NavDestination {
   home('Home'),
@@ -39,8 +45,8 @@ enum RightPanelTab {
 
 enum PlaybackRepeatMode { off, queue, track }
 
-/// Coordinates desktop UI shell state with real SQLite storage, background
-/// music library scanning, authoritative playback clock, and WASAPI engine.
+/// Coordinates desktop UI shell state across audio playback, DSP, lyrics,
+/// immersive Aurora/visualizers, Theme Studio, and discovery engines.
 class SoundBloomShellController extends ChangeNotifier {
   SoundBloomShellController({bool inMemoryStorage = false}) {
     _database = inMemoryStorage
@@ -57,14 +63,37 @@ class SoundBloomShellController extends ChangeNotifier {
       database: _database,
       artworkCacheDir: inMemoryStorage ? null : _defaultArtworkCacheDir(),
     );
+    _discovery = DiscoveryEngine(
+      providers: <MusicCatalogProvider>[
+        LocalCatalogProvider(_database),
+        RadioBrowserProvider(),
+        AudiusCatalogProvider(),
+      ],
+      database: _database,
+    );
 
     _tracks = _database.getAllTracks();
     final byId = {for (final t in _tracks) t.id: t};
     _queueManager.restoreSession(byId);
     _devices = _audioEngine.listOutputDevices();
+    _dspConfig = BuiltInEqPresets.all.first.config;
 
-    _clockSub = _clock.stream.listen((_) => notifyListeners());
-    _queueSub = _queueManager.changes.listen((_) => notifyListeners());
+    _clockSub = _clock.stream.listen((_) {
+      if (_clock.isPlaying && _audioEngine.isNativeLibraryLoaded) {
+        final tap = _audioEngine.readPcmAnalysisTap(frames: 512);
+        if (tap.isNotEmpty) {
+          _analysisFrame = _analyzer.analyzeStereoTap(
+            tap,
+            sampleRateHz: currentTrack?.format.sampleRateHz ?? 48000,
+          );
+        }
+      }
+      notifyListeners();
+    });
+    _queueSub = _queueManager.changes.listen((_) {
+      _loadSidecarLyricsForCurrentTrack();
+      notifyListeners();
+    });
   }
 
   late final SoundBloomDatabase _database;
@@ -72,6 +101,8 @@ class SoundBloomShellController extends ChangeNotifier {
   late final PlaybackQueueManager _queueManager;
   late final AudioEngineController _audioEngine;
   late final LocalLibraryScanner _scanner;
+  late final DiscoveryEngine _discovery;
+  final AudioAnalyzer _analyzer = AudioAnalyzer(fftSize: 512);
   StreamSubscription<PlaybackClockSnapshot>? _clockSub;
   StreamSubscription<void>? _queueSub;
 
@@ -88,9 +119,29 @@ class SoundBloomShellController extends ChangeNotifier {
 
   String _searchQuery = '';
   bool _isScanning = false;
+  bool _isSearchingRemote = false;
   String? _statusMessage;
   List<Track> _tracks = const <Track>[];
   List<AudioOutputDevice> _devices = const <AudioOutputDevice>[];
+  UnifiedSearchResult? _remoteSearchResult;
+
+  DspChainConfig _dspConfig = const DspChainConfig();
+  final List<EqProfile> _customEqProfiles = <EqProfile>[];
+
+  ParsedLyrics _currentLyrics = const ParsedLyrics(
+    lines: <LyricLine>[],
+    precision: LyricSyncPrecision.unsynced,
+  );
+  LyricStylePreset _lyricPreset = LyricStylePreset.fluid;
+  VisualizerStyle _visualizerStyle = VisualizerStyle.spectrumBars;
+  FullscreenLayout _fullscreenLayout = FullscreenLayout.artworkAndLyrics;
+  AudioAnalysisFrame _analysisFrame = AudioAnalysisFrame.unavailable;
+
+  SoundBloomThemeConfig _activeTheme = SoundBloomThemeConfig.defaultDark;
+  final List<SoundBloomThemeConfig> _savedThemes = <SoundBloomThemeConfig>[
+    SoundBloomThemeConfig.defaultDark,
+    SoundBloomThemeConfig.defaultLight,
+  ];
 
   static String _defaultDatabasePath() {
     final appData =
@@ -119,11 +170,14 @@ class SoundBloomShellController extends ChangeNotifier {
 
   String get searchQuery => _searchQuery;
   bool get isScanning => _isScanning;
+  bool get isSearchingRemote => _isSearchingRemote;
   String? get statusMessage => _statusMessage ?? _audioEngine.lastError;
   List<Track> get tracks => _tracks;
   List<Track> get likedTracks =>
       _tracks.where((t) => t.isLiked).toList(growable: false);
   List<StoredPlaylist> get playlists => _database.getPlaylists();
+  List<ListeningHistoryEntry> get historyEntries =>
+      _database.getRecentHistory(limit: 50);
   List<String> get watchedFolders => _database.getWatchedFolders();
   List<AudioOutputDevice> get outputDevices => _devices;
   bool get isNativeAudioLoaded => _audioEngine.isNativeLibraryLoaded;
@@ -148,9 +202,22 @@ class SoundBloomShellController extends ChangeNotifier {
   String? get selectedDeviceId => _audioEngine.selectedDeviceId;
   SignalPath? get currentSignalPath => _audioEngine.readCurrentSignalPath();
 
+  DspChainConfig get dspConfig => _dspConfig;
+  List<EqProfile> get customEqProfiles => List.unmodifiable(_customEqProfiles);
+  ParsedLyrics get currentLyrics => _currentLyrics;
+  LyricStylePreset get lyricPreset => _lyricPreset;
+  VisualizerStyle get visualizerStyle => _visualizerStyle;
+  FullscreenLayout get fullscreenLayout => _fullscreenLayout;
+  AudioAnalysisFrame get analysisFrame => _analysisFrame;
+  AuroraSettings get auroraSettings => _activeTheme.toAuroraSettings();
+  SoundBloomThemeConfig get activeTheme => _activeTheme;
+  List<SoundBloomThemeConfig> get savedThemes => List.unmodifiable(_savedThemes);
+  List<DiscoveryMix> get mixes => _discovery.buildLibraryMixes();
+  UnifiedSearchResult? get remoteSearchResult => _remoteSearchResult;
+
   List<Track> get filteredTracks {
     if (_searchQuery.trim().isEmpty) return _tracks;
-    return _database.searchTracks(_searchQuery);
+    return DiscoveryEngine.fuzzyMatchTracks(_tracks, _searchQuery);
   }
 
   void selectDestination(NavDestination value) {
@@ -203,6 +270,7 @@ class SoundBloomShellController extends ChangeNotifier {
   void toggleBrightness() {
     _brightness =
         _brightness == Brightness.dark ? Brightness.light : Brightness.dark;
+    _activeTheme = _activeTheme.copyWith(brightness: _brightness);
     notifyListeners();
   }
 
@@ -238,6 +306,7 @@ class SoundBloomShellController extends ChangeNotifier {
     final track = _queueManager.currentTrack;
     if (track != null) {
       await _audioEngine.playTrack(track);
+      _loadSidecarLyricsForCurrentTrack();
     }
     notifyListeners();
   }
@@ -323,6 +392,16 @@ class SoundBloomShellController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void createPlaylist(String name, List<String> trackIds) {
+    if (name.trim().isEmpty) return;
+    final id = 'pl-${DateTime.now().millisecondsSinceEpoch}';
+    _database.createPlaylist(id, name.trim());
+    if (trackIds.isNotEmpty) {
+      _database.setPlaylistTracks(id, trackIds);
+    }
+    notifyListeners();
+  }
+
   void refreshOutputDevices() {
     _devices = _audioEngine.listOutputDevices();
     notifyListeners();
@@ -338,9 +417,100 @@ class SoundBloomShellController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void updateDspConfig(DspChainConfig config) {
+    _dspConfig = config;
+    _audioEngine.updateDspConfig(config);
+    notifyListeners();
+  }
+
+  void saveCustomEqProfile(EqProfile profile) {
+    _customEqProfiles.removeWhere((p) => p.id == profile.id);
+    _customEqProfiles.add(profile);
+    notifyListeners();
+  }
+
+  void selectLyricPreset(LyricStylePreset preset) {
+    _lyricPreset = preset;
+    notifyListeners();
+  }
+
+  void selectVisualizerStyle(VisualizerStyle style) {
+    _visualizerStyle = style;
+    notifyListeners();
+  }
+
+  void selectFullscreenLayout(FullscreenLayout layout) {
+    _fullscreenLayout = layout;
+    notifyListeners();
+  }
+
+  void applyTheme(SoundBloomThemeConfig theme) {
+    _activeTheme = theme;
+    _brightness = theme.brightness;
+    _lyricPreset = theme.lyricPreset;
+    _visualizerStyle = theme.visualizerStyle;
+    _fullscreenLayout = theme.fullscreenLayout;
+    notifyListeners();
+  }
+
+  void saveTheme(SoundBloomThemeConfig theme) {
+    _savedThemes.removeWhere((t) => t.id == theme.id);
+    _savedThemes.add(theme);
+    notifyListeners();
+  }
+
+  void deleteTheme(String id) {
+    _savedThemes.removeWhere((t) => t.id == id);
+    notifyListeners();
+  }
+
+  void resetDefaultTheme() {
+    applyTheme(
+      _brightness == Brightness.dark
+          ? SoundBloomThemeConfig.defaultDark
+          : SoundBloomThemeConfig.defaultLight,
+    );
+  }
+
   void updateSearchQuery(String query) {
     _searchQuery = query;
     notifyListeners();
+  }
+
+  Future<void> runGlobalSearch(String query) async {
+    _searchQuery = query;
+    if (query.trim().isEmpty) return;
+    _isSearchingRemote = true;
+    notifyListeners();
+    try {
+      _remoteSearchResult = await _discovery.searchAll(query);
+    } finally {
+      _isSearchingRemote = false;
+      notifyListeners();
+    }
+  }
+
+  void _loadSidecarLyricsForCurrentTrack() {
+    final uri = currentTrack?.sourceUri;
+    if (uri == null || uri.isEmpty) {
+      _currentLyrics = const ParsedLyrics(
+        lines: <LyricLine>[],
+        precision: LyricSyncPrecision.unsynced,
+      );
+      return;
+    }
+    final stem = p.withoutExtension(uri);
+    for (final ext in const ['.lrc', '.ttml', '.txt']) {
+      final f = File('$stem$ext');
+      if (f.existsSync()) {
+        _currentLyrics = LyricsParser.parseAuto(f.readAsStringSync());
+        return;
+      }
+    }
+    _currentLyrics = const ParsedLyrics(
+      lines: <LyricLine>[],
+      precision: LyricSyncPrecision.unsynced,
+    );
   }
 
   @override

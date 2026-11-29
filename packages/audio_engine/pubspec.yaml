@@ -22,4 +22,6 @@ dependencies:
     path: ../../packages/playback_state
 
 dev_dependencies:
+  music_library:
+    path: ../../packages/music_library
   test: ^1.25.0

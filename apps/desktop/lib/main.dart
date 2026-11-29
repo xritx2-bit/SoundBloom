@@ -36,15 +36,15 @@ class _SoundBloomAppState extends State<SoundBloomApp> {
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
-        final tokens = _controller.brightness == Brightness.dark
-            ? SoundBloomGlassTokens.dark(
-                lowPowerOpaqueMode: _controller.lowPowerMode,
-                reducedMotion: _controller.reducedMotion,
-              )
-            : SoundBloomGlassTokens.light(
-                lowPowerOpaqueMode: _controller.lowPowerMode,
-                reducedMotion: _controller.reducedMotion,
-              );
+        final themeCfg = _controller.activeTheme;
+        final darkTokens = themeCfg.copyWith(brightness: Brightness.dark).toGlassTokens(
+              lowPowerOpaqueMode: _controller.lowPowerMode,
+              reducedMotion: _controller.reducedMotion,
+            );
+        final lightTokens = themeCfg.copyWith(brightness: Brightness.light).toGlassTokens(
+              lowPowerOpaqueMode: _controller.lowPowerMode,
+              reducedMotion: _controller.reducedMotion,
+            );
 
         return MaterialApp(
           title: 'SoundBloom — Music in its purest form',
@@ -54,14 +54,11 @@ class _SoundBloomAppState extends State<SoundBloomApp> {
               : ThemeMode.light,
           theme: SoundBloomTheme.build(
             brightness: Brightness.light,
-            tokens: SoundBloomGlassTokens.light(
-              lowPowerOpaqueMode: _controller.lowPowerMode,
-              reducedMotion: _controller.reducedMotion,
-            ),
+            tokens: lightTokens,
           ),
           darkTheme: SoundBloomTheme.build(
             brightness: Brightness.dark,
-            tokens: tokens,
+            tokens: darkTokens,
           ),
           home: SoundBloomDesktopShell(controller: _controller),
         );

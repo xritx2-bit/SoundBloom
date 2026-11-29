@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
+import 'package:immersive_engine/immersive_engine.dart';
 
 import 'shell_state.dart';
 
@@ -77,12 +78,21 @@ class SoundBloomRightPanel extends StatelessWidget {
                         tokens: tokens,
                       ),
                     RightPanelTab.queue => _QueuePanel(controller: controller),
-                    RightPanelTab.lyrics => const _EmptyInspectorState(
-                        icon: TechnicalIconName.lyrics,
-                        title: 'No Synchronized Lyrics',
-                        subtitle:
-                            'LRC, Enhanced LRC, and TTML lyrics sync here in Phase 7.',
-                      ),
+                    RightPanelTab.lyrics => controller.currentLyrics.lines.isEmpty
+                        ? const _EmptyInspectorState(
+                            icon: TechnicalIconName.lyrics,
+                            title: 'No Synchronized Lyrics',
+                            subtitle:
+                                'Place a matching .lrc or .ttml file alongside a track to view synced lyrics.',
+                          )
+                        : SynchronizedLyricsView(
+                            lyrics: controller.currentLyrics,
+                            position: controller.position,
+                            preset: controller.lyricPreset,
+                            bassEnergy: controller.analysisFrame.bassEnergy,
+                            reducedMotion: controller.reducedMotion,
+                            onSeekToLine: controller.seek,
+                          ),
                   },
                 ),
               ],

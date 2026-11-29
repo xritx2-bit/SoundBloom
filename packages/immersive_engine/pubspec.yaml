@@ -1,0 +1,20 @@
+name: immersive_engine
+description: Synchronized LRC/Enhanced LRC/TTML lyrics, 5 typography presets, Aurora ambient lighting, FFT audio analysis, and visualizers.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  app_core:
+    path: ../../packages/app_core
+  design_system:
+    path: ../../packages/design_system
+  xml: ^6.5.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

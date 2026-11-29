@@ -1,0 +1,17 @@
+name: music_providers
+description: Modular multi-provider music architecture for local, OpenSubsonic, Radio Browser, Jamendo, and Audius catalogs.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  app_core:
+    path: ../../packages/app_core
+  crypto: ^3.0.3
+  local_storage:
+    path: ../../packages/local_storage
+
+dev_dependencies:
+  test: ^1.25.0

@@ -1,0 +1,19 @@
+name: audio_studio
+description: SoundBloom Audio Studio with 10-band GEQ, Parametric EQ, AutoEQ import, IEM profiles, and real-time frequency response chart.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  design_system:
+    path: ../../packages/design_system
+  dsp_engine:
+    path: ../../packages/dsp_engine
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

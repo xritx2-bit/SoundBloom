@@ -15,19 +15,29 @@ dependencies:
     path: ../../packages/audio_engine
   audio_output:
     path: ../../packages/audio_output
+  audio_studio:
+    path: ../../packages/audio_studio
   design_system:
     path: ../../packages/design_system
+  discovery_engine:
+    path: ../../packages/discovery_engine
   dsp_engine:
     path: ../../packages/dsp_engine
+  immersive_engine:
+    path: ../../packages/immersive_engine
   local_storage:
     path: ../../packages/local_storage
   music_library:
     path: ../../packages/music_library
+  music_providers:
+    path: ../../packages/music_providers
   path: ^1.9.0
   playback_clock:
     path: ../../packages/playback_clock
   playback_state:
     path: ../../packages/playback_state
+  theme_studio:
+    path: ../../packages/theme_studio
 
 dev_dependencies:
   flutter_test:

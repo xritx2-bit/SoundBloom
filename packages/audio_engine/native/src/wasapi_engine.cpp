@@ -1,11 +1,12 @@
 #include "wasapi_engine.hpp"
 
 #include <windows.h>
+#include <initguid.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <propsys.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmdeviceapi.h>
-#include <propsys.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -576,7 +577,7 @@ void WasapiEngine::render_thread_main() {
 
       if (transport_state_.load() != SB_STATE_PLAYING) {
         std::memset(out_ptr, 0, avail * chosen_fmt.Format.nBlockAlign);
-        render->ReleaseBuffer(avail, AUDCLNT_BUFFER_FLAGS_SILENT);
+        render->ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT);
         continue;
       }
 
@@ -626,7 +627,7 @@ void WasapiEngine::render_thread_main() {
 
       if (frames_read == 0) {
         std::memset(out_ptr, 0, avail * chosen_fmt.Format.nBlockAlign);
-        render->ReleaseBuffer(avail, AUDCLNT_BUFFER_FLAGS_SILENT);
+        render->ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT);
         continue;
       }
 

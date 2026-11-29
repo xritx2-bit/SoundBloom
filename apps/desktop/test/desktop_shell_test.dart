@@ -72,13 +72,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No Synchronized Lyrics'), findsOneWidget);
 
-    // Toggle fullscreen with F11 and exit with Escape
-    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    // Navigate to Audio Studio & Theme Studio
+    await tester.tap(find.text('Audio Studio').first);
     await tester.pumpAndSettle();
-    expect(find.text('Immersive Mode Preview'), findsOneWidget);
+    expect(find.text('10-Band GEQ'), findsOneWidget);
+
+    await tester.tap(find.text('Theme Studio').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Export .sbtheme JSON'), findsOneWidget);
+
+    // Toggle fullscreen with F11 (Aurora animation runs continuously) and exit with Escape
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('No Lyrics Available'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    expect(find.text('Immersive Mode Preview'), findsNothing);
+    expect(find.text('No Lyrics Available'), findsNothing);
   });
 }

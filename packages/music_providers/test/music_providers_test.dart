@@ -1,0 +1,51 @@
+import 'package:app_core/app_core.dart';
+import 'package:music_providers/music_providers.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('QualityNegotiator selects highest stream up to preference without inflating quality', () {
+    const variants = [
+      AvailableStreamVariant(
+        tier: StreamingQualityTier.dataSaver,
+        uri: 'https://example.com/low.opus',
+        format: AudioFormat(codec: 'OPUS', isLossless: false, bitrateKbps: 96),
+      ),
+      AvailableStreamVariant(
+        tier: StreamingQualityTier.lossless,
+        uri: 'https://example.com/cd.flac',
+        format: AudioFormat(
+          codec: 'FLAC',
+          isLossless: true,
+          sampleRateHz: 44100,
+          bitDepth: 16,
+        ),
+      ),
+    ];
+
+    final hiResReq = QualityNegotiator.selectBestVariant(
+      variants,
+      StreamingQualityTier.hiResLossless,
+    );
+    expect(hiResReq?.tier, StreamingQualityTier.lossless);
+
+    final saverReq = QualityNegotiator.selectBestVariant(
+      variants,
+      StreamingQualityTier.dataSaver,
+    );
+    expect(saverReq?.tier, StreamingQualityTier.dataSaver);
+  });
+
+  test('OpenSubsonicProvider builds raw FLAC stream URI with token and salt', () {
+    final provider = OpenSubsonicProvider(
+      serverUrl: 'https://music.example.org',
+      username: 'listener',
+      password: 'secret',
+    );
+    final uri = provider.buildStreamUri('song-42');
+    expect(uri.path, '/rest/stream');
+    expect(uri.queryParameters['format'], 'raw');
+    expect(uri.queryParameters['id'], 'song-42');
+    expect(uri.queryParameters['t'], isNotEmpty);
+    expect(uri.queryParameters['s'], isNotEmpty);
+  });
+}

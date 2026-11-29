@@ -212,8 +212,6 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
               children: [
                 IconButton(
                   tooltip: 'Audio Output & DAC Settings',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: () =>
                       controller.selectDestination(NavDestination.settings),
                   icon: TechnicalIcon(
@@ -226,8 +224,6 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Queue (Ctrl+Q)',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: () => controller.toggleRightPanel(RightPanelTab.queue),
                   icon: TechnicalIcon(
                     TechnicalIconName.queue,
@@ -240,8 +236,6 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Lyrics (Ctrl+L)',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: () =>
                       controller.toggleRightPanel(RightPanelTab.lyrics),
                   icon: TechnicalIcon(
@@ -255,8 +249,6 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: controller.muted ? 'Unmute' : 'Mute',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: controller.toggleMute,
                   icon: TechnicalIcon(
                     controller.muted || controller.volume == 0
@@ -266,7 +258,7 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                   ),
                 ),
                 SizedBox(
-                  width: 90,
+                  width: 82,
                   child: SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       trackHeight: 3,
@@ -281,8 +273,6 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Fullscreen (F11)',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: controller.toggleFullscreen,
                   icon: TechnicalIcon(
                     controller.isFullscreen

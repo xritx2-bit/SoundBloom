@@ -1,6 +1,9 @@
+import 'package:audio_studio/audio_studio.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:immersive_engine/immersive_engine.dart';
+import 'package:theme_studio/theme_studio.dart';
 
 import 'bottom_player_bar.dart';
 import 'right_inspector_panel.dart';
@@ -227,12 +230,16 @@ class _TopUtilityBar extends StatelessWidget {
             child: TextField(
               focusNode: searchFocusNode,
               onChanged: controller.updateSearchQuery,
+              onSubmitted: (q) {
+                controller.selectDestination(NavDestination.search);
+                controller.runGlobalSearch(q);
+              },
               onTap: () => controller.selectDestination(NavDestination.search),
               style: theme.textTheme.bodyMedium,
               decoration: InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
-                hintText: 'Search tracks, albums, artists (Ctrl+F)',
+                hintText: 'Search tracks, albums, artists, radio (Ctrl+F)',
                 hintStyle: theme.textTheme.bodySmall,
               ),
             ),
@@ -290,6 +297,29 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
       padding: const EdgeInsets.all(24),
       child: switch (dest) {
         NavDestination.settings => _SettingsView(controller: controller),
+        NavDestination.audioStudio => AudioStudioView(
+            config: controller.dspConfig,
+            bitPerfectActive: controller.bitPerfectRequested,
+            onDisableBitPerfect: () => controller.setOutputMode(
+              exclusive: controller.exclusiveRequested,
+              bitPerfect: false,
+            ),
+            onConfigChanged: controller.updateDspConfig,
+            customProfiles: controller.customEqProfiles,
+            onSaveProfile: controller.saveCustomEqProfile,
+            sampleRateHz: controller.currentTrack?.format.sampleRateHz ?? 48000,
+          ),
+        NavDestination.themeStudio => ThemeStudioView(
+            activeTheme: controller.activeTheme,
+            savedThemes: controller.savedThemes,
+            onApplyTheme: controller.applyTheme,
+            onSaveTheme: controller.saveTheme,
+            onDeleteTheme: controller.deleteTheme,
+            onResetDefaults: controller.resetDefaultTheme,
+          ),
+        NavDestination.discover => _DiscoverView(controller: controller),
+        NavDestination.playlists => _PlaylistsView(controller: controller),
+        NavDestination.history => _HistoryView(controller: controller),
         NavDestination.library ||
         NavDestination.search ||
         NavDestination.likedSongs =>
@@ -651,7 +681,7 @@ class _SettingsView extends StatelessWidget {
         ),
         if (controller.outputDevices.isNotEmpty)
           DropdownButtonFormField<String?>(
-            initialValue: controller.selectedDeviceId,
+            value: controller.selectedDeviceId,
             decoration: const InputDecoration(
               labelText: 'Output Device',
               border: OutlineInputBorder(),
@@ -724,35 +754,192 @@ class _FullscreenShellView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ImmersiveFullscreenView(
+      track: controller.currentTrack,
+      position: controller.position,
+      isPlaying: controller.isPlaying,
+      lyrics: controller.currentLyrics,
+      auroraSettings: controller.auroraSettings,
+      lyricPreset: controller.lyricPreset,
+      visualizerStyle: controller.visualizerStyle,
+      layout: controller.fullscreenLayout,
+      analysis: controller.analysisFrame,
+      onTogglePlayPause: controller.togglePlayPause,
+      onNext: controller.nextTrack,
+      onPrevious: controller.previousTrack,
+      onExitFullscreen: controller.exitFullscreen,
+      onSelectPreset: controller.selectLyricPreset,
+      onSelectLayout: controller.selectFullscreenLayout,
+      onSelectVisualizer: controller.selectVisualizerStyle,
+      reducedMotion: controller.reducedMotion,
+    );
+  }
+}
+
+class _DiscoverView extends StatelessWidget {
+  const _DiscoverView({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Stack(
+    final mixes = controller.mixes;
+    final remote = controller.remoteSearchResult;
+
+    return ListView(
       children: [
-        Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SoundBloomBrandMark(size: 96),
-              const SizedBox(height: 20),
-              Text(
-                'Immersive Mode Preview',
-                style: theme.textTheme.headlineMedium,
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('Discover', style: theme.textTheme.headlineMedium),
+            if (controller.isSearchingRemote)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
               ),
-              const SizedBox(height: 8),
-              Text(
-                'Press Escape or F11 to exit fullscreen. Synchronized lyrics and Aurora shaders connect in Phase 7–8.',
-                style: theme.textTheme.bodyMedium,
-              ),
-            ],
-          ),
+          ],
         ),
-        Positioned(
-          top: 8,
-          right: 8,
-          child: IconButton(
-            tooltip: 'Exit Fullscreen (Esc)',
-            onPressed: controller.exitFullscreen,
-            icon: const TechnicalIcon(TechnicalIconName.fullscreenExit, size: 22),
-          ),
+        const SizedBox(height: 12),
+        Text(
+          'Conventional mixes from your library plus authorized global Radio Browser & Audius search.',
+          style: theme.textTheme.bodyMedium,
+        ),
+        const SizedBox(height: 16),
+        if (mixes.isEmpty)
+          const Text('Scan a music folder in Library to generate Daily Mix, On Repeat, and Rediscover.')
+        else
+          for (final mix in mixes) ...[
+            Text(mix.title, style: theme.textTheme.titleLarge),
+            Text(mix.subtitle, style: theme.textTheme.bodySmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (int i = 0; i < mix.tracks.take(6).length; i++)
+                  ActionChip(
+                    label: Text('${mix.tracks[i].title} — ${mix.tracks[i].artist}'),
+                    onPressed: () => controller.playFromList(mix.tracks, i),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+        if (remote != null && remote.tracks.isNotEmpty) ...[
+          Text('Global Search Results (${remote.tracks.length})',
+              style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          for (int i = 0; i < remote.tracks.take(15).length; i++)
+            ListTile(
+              title: Text(remote.tracks[i].title),
+              subtitle: Text(
+                '${remote.tracks[i].artist} • ${remote.tracks[i].providerId} • ${remote.tracks[i].format.formattedSummary}',
+              ),
+              onTap: () => controller.playFromList(remote.tracks, i),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _PlaylistsView extends StatefulWidget {
+  const _PlaylistsView({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  State<_PlaylistsView> createState() => _PlaylistsViewState();
+}
+
+class _PlaylistsViewState extends State<_PlaylistsView> {
+  final TextEditingController _nameController = TextEditingController();
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final playlists = widget.controller.playlists;
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Playlists', style: theme.textTheme.headlineMedium),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _nameController,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: 'New playlist name',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: () {
+                widget.controller.createPlaylist(_nameController.text, const []);
+                _nameController.clear();
+              },
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: playlists.isEmpty
+              ? const Center(child: Text('No playlists created yet.'))
+              : ListView.builder(
+                  itemCount: playlists.length,
+                  itemBuilder: (context, idx) {
+                    final pl = playlists[idx];
+                    return ListTile(
+                      title: Text(pl.name),
+                      subtitle: Text('${pl.trackIds.length} tracks'),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HistoryView extends StatelessWidget {
+  const _HistoryView({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = controller.historyEntries;
+    final byId = {for (final t in controller.tracks) t.id: t};
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Listening History', style: theme.textTheme.headlineMedium),
+        const SizedBox(height: 14),
+        Expanded(
+          child: entries.isEmpty
+              ? const Center(child: Text('No listening history recorded yet.'))
+              : ListView.builder(
+                  itemCount: entries.length,
+                  itemBuilder: (context, idx) {
+                    final e = entries[idx];
+                    final track = byId[e.trackId];
+                    return ListTile(
+                      title: Text(track?.title ?? e.trackId),
+                      subtitle: Text(track?.artist ?? 'Played track'),
+                    );
+                  },
+                ),
         ),
       ],
     );

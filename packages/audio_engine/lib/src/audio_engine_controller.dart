@@ -23,10 +23,6 @@ class AudioEngineController {
   }) : _native = nativeLibrary ?? NativeAudioLibrary.tryLoad() {
     if (_native != null) {
       _handle = _native.create();
-      _telemetryTimer = Timer.periodic(
-        const Duration(milliseconds: 50),
-        (_) => _pollNativeTelemetry(),
-      );
     }
   }
 
@@ -194,6 +190,7 @@ class AudioEngineController {
     final playRc = lib.play(h);
     if (playRc == 0) {
       clock.onTrackTransition(duration: track.duration, playing: true);
+      _startTelemetryTimer();
       storage?.recordListeningHistory(track.id, 0);
       _lastError = null;
       return true;
@@ -202,6 +199,7 @@ class AudioEngineController {
   }
 
   void pause() {
+    _stopTelemetryTimer();
     _native?.pause(_handle!);
     clock.setPlaying(false);
   }
@@ -210,7 +208,21 @@ class AudioEngineController {
     if (_native != null && _handle != null) {
       _native.play(_handle!);
       clock.setPlaying(true);
+      _startTelemetryTimer();
     }
+  }
+
+  void _startTelemetryTimer() {
+    if (_native == null || _handle == null) return;
+    _telemetryTimer ??= Timer.periodic(
+      const Duration(milliseconds: 50),
+      (_) => _pollNativeTelemetry(),
+    );
+  }
+
+  void _stopTelemetryTimer() {
+    _telemetryTimer?.cancel();
+    _telemetryTimer = null;
   }
 
   void seek(Duration position) {

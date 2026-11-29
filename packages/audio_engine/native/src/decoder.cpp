@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <vector>
 
 namespace soundbloom {
@@ -200,8 +201,11 @@ class MediaFoundationDecoder final : public AudioDecoder {
       return nullptr;
     }
 
+    constexpr DWORD kFirstAudioStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+    constexpr DWORD kMediaSource = static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE);
+
     Microsoft::WRL::ComPtr<IMFMediaType> native_type;
-    reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &native_type);
+    reader->GetNativeMediaType(kFirstAudioStream, 0, &native_type);
 
     GUID subtype = GUID_NULL;
     UINT32 native_sr = 44100;
@@ -222,7 +226,7 @@ class MediaFoundationDecoder final : public AudioDecoder {
     pcm_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, native_ch);
     pcm_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
 
-    hr = reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, pcm_type.Get());
+    hr = reader->SetCurrentMediaType(kFirstAudioStream, nullptr, pcm_type.Get());
     if (FAILED(hr)) {
       MFShutdown();
       out_error = "Media Foundation failed to configure PCM float output";
@@ -232,7 +236,7 @@ class MediaFoundationDecoder final : public AudioDecoder {
     PROPVARIANT var;
     PropVariantInit(&var);
     uint64_t duration_ms = 0;
-    if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var))) {
+    if (SUCCEEDED(reader->GetPresentationAttribute(kMediaSource, MF_PD_DURATION, &var))) {
       duration_ms = static_cast<uint64_t>(var.uhVal.QuadPart / 10000ULL);
     }
     PropVariantClear(&var);
@@ -281,7 +285,7 @@ class MediaFoundationDecoder final : public AudioDecoder {
       DWORD flags = 0;
       Microsoft::WRL::ComPtr<IMFSample> sample;
       HRESULT hr = reader_->ReadSample(
-          MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, nullptr, &sample);
+          static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), 0, nullptr, &flags, nullptr, &sample);
       if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) || !sample) {
         break;
       }
