@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_core/app_core.dart';
+
 import 'sb_theme.dart';
+import 'workshop_validator.dart';
 
 class WorkshopThemeListing {
   const WorkshopThemeListing({
@@ -22,19 +25,29 @@ class WorkshopThemeListing {
 }
 
 /// Community SoundBloom Workshop package store (`.sbtheme` file export/import
-/// and optional remote Workshop registry sync when configured).
+/// and optional HTTPS-only validated Workshop registry sync).
 class SoundBloomWorkshopRepository {
   SoundBloomWorkshopRepository({this.endpointBaseUrl});
 
   final String? endpointBaseUrl;
 
   Future<void> exportSbThemeFile(
-      SoundBloomThemeConfig config, String filePath) async {
+    SoundBloomThemeConfig config,
+    String filePath,
+  ) async {
     await File(filePath).writeAsString(config.exportSbThemeJson());
   }
 
   Future<SoundBloomThemeConfig> importSbThemeFile(String filePath) async {
-    final raw = await File(filePath).readAsString();
+    final f = File(filePath);
+    if (!await f.exists()) {
+      throw FileSystemException('Theme file does not exist', filePath);
+    }
+    final size = await f.length();
+    if (size > 65536) {
+      throw const FormatException('Theme file exceeds 64 KB limit.');
+    }
+    final raw = await f.readAsString();
     return SoundBloomThemeConfig.parseSbThemeJson(raw);
   }
 
@@ -42,6 +55,7 @@ class SoundBloomWorkshopRepository {
   Future<WorkshopThemeListing> publishToWorkshop(
     SoundBloomThemeConfig config, {
     String? authToken,
+    bool allowLocalTestEndpoint = false,
   }) async {
     final base = endpointBaseUrl;
     if (base == null || base.isEmpty) {
@@ -49,58 +63,81 @@ class SoundBloomWorkshopRepository {
         'Community Workshop backend URL is not configured; use local .sbtheme export.',
       );
     }
-    final client = HttpClient();
-    try {
-      final req = await client.postUrl(Uri.parse('$base/api/v1/workshop/themes'));
-      req.headers.contentType = ContentType.json;
-      if (authToken != null && authToken.isNotEmpty) {
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $authToken');
-      }
-      req.write(jsonEncode({
-        'name': config.name,
-        'author': config.author,
+    final cleanBase = base.trim().replaceAll(RegExp(r'/$'), '');
+    final url = '$cleanBase/api/v1/workshop/themes';
+    final res = await SoundBloomHttpHelper.fetchTextBounded(
+      url,
+      method: 'POST',
+      allowLocalSelfHosted: allowLocalTestEndpoint,
+      maxBytes: 256 * 1024,
+      headers: <String, String>{
+        if (authToken != null && authToken.isNotEmpty)
+          HttpHeaders.authorizationHeader: 'Bearer $authToken',
+      },
+      jsonBody: jsonEncode(<String, Object?>{
+        'name': WorkshopPackageValidator.sanitizeWorkshopMetadataText(config.name, maxLength: 80),
+        'author': WorkshopPackageValidator.sanitizeWorkshopMetadataText(config.author, maxLength: 60),
         'themeJson': config.exportSbThemeJson(),
-      }));
-      final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        throw HttpException('Workshop publish failed (${resp.statusCode}): $body');
-      }
-      final json = jsonDecode(body) as Map<String, dynamic>;
-      return WorkshopThemeListing(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        author: json['author'] as String? ?? config.author,
-        themeJson: json['themeJson'] as String,
-        downloads: (json['downloads'] as num?)?.toInt() ?? 0,
+      }),
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw HttpException(
+        'Workshop publish failed (${res.statusCode}): ${PrivacySafeLogger.redact(res.body)}',
       );
-    } finally {
-      client.close();
     }
+    final json = jsonDecode(res.body) as Map<String, dynamic>;
+    return WorkshopThemeListing(
+      id: WorkshopPackageValidator.sanitizeWorkshopMetadataText('${json['id']}', maxLength: 64),
+      name: WorkshopPackageValidator.sanitizeWorkshopMetadataText('${json['name']}', maxLength: 80),
+      author: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
+        '${json['author'] ?? config.author}',
+        maxLength: 60,
+      ),
+      themeJson: json['themeJson'] as String,
+      downloads: (json['downloads'] as num?)?.toInt() ?? 0,
+    );
   }
 
-  /// Downloads community `.sbtheme` listings from a configured Workshop backend.
-  Future<List<WorkshopThemeListing>> fetchWorkshopThemes() async {
+  /// Downloads and strictly validates community `.sbtheme` listings from a Workshop backend.
+  Future<List<WorkshopThemeListing>> fetchWorkshopThemes({
+    bool allowLocalTestEndpoint = false,
+  }) async {
     final base = endpointBaseUrl;
     if (base == null || base.isEmpty) return const <WorkshopThemeListing>[];
-    final client = HttpClient();
-    try {
-      final req = await client.getUrl(Uri.parse('$base/api/v1/workshop/themes'));
-      final resp = await req.close();
-      if (resp.statusCode != 200) return const <WorkshopThemeListing>[];
-      final body = await resp.transform(utf8.decoder).join();
-      final list = jsonDecode(body) as List<dynamic>;
-      return list.whereType<Map<String, dynamic>>().map((item) {
-        return WorkshopThemeListing(
-          id: item['id'] as String,
-          name: item['name'] as String,
-          author: item['author'] as String? ?? 'Community',
-          themeJson: item['themeJson'] as String,
-          downloads: (item['downloads'] as num?)?.toInt() ?? 0,
+    final cleanBase = base.trim().replaceAll(RegExp(r'/$'), '');
+    final url = '$cleanBase/api/v1/workshop/themes';
+
+    final res = await SoundBloomHttpHelper.fetchTextBounded(
+      url,
+      allowLocalSelfHosted: allowLocalTestEndpoint,
+      maxBytes: 2 * 1024 * 1024,
+    );
+    if (res.statusCode != 200) return const <WorkshopThemeListing>[];
+
+    final list = jsonDecode(res.body) as List<dynamic>;
+    final validated = <WorkshopThemeListing>[];
+    for (final item in list.whereType<Map<String, dynamic>>()) {
+      final rawThemeJson = item['themeJson'] as String?;
+      if (rawThemeJson == null) continue;
+      try {
+        // Validate every remote listing before returning to UI
+        SoundBloomThemeConfig.parseSbThemeJson(rawThemeJson);
+        validated.add(
+          WorkshopThemeListing(
+            id: WorkshopPackageValidator.sanitizeWorkshopMetadataText('${item['id']}', maxLength: 64),
+            name: WorkshopPackageValidator.sanitizeWorkshopMetadataText('${item['name']}', maxLength: 80),
+            author: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
+              '${item['author'] ?? 'Community'}',
+              maxLength: 60,
+            ),
+            themeJson: rawThemeJson,
+            downloads: (item['downloads'] as num?)?.toInt() ?? 0,
+          ),
         );
-      }).toList(growable: false);
-    } finally {
-      client.close();
+      } on FormatException {
+        // Skip tampered or invalid theme entries cleanly
+      }
     }
+    return List.unmodifiable(validated);
   }
 }

@@ -132,21 +132,62 @@ class SoundBloomThemeConfig {
 
   /// Strictly validates and parses a `.sbtheme` JSON string. Throws [FormatException] on invalid data.
   static SoundBloomThemeConfig parseSbThemeJson(String rawJson) {
+    if (rawJson.length > 65536) {
+      throw const FormatException('Theme JSON exceeds 64 KB safety limit.');
+    }
     final decoded = jsonDecode(rawJson);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Theme file must be a JSON object.');
     }
+
+    const forbiddenKeys = <String>{
+      'script',
+      'scripts',
+      'shader',
+      'shaderCode',
+      'glsl',
+      'wgsl',
+      'hlsl',
+      'eval',
+      'exec',
+      'command',
+      'shell',
+      'webhook',
+      'networkUrl',
+    };
+    for (final key in decoded.keys) {
+      if (forbiddenKeys.contains(key)) {
+        throw FormatException('Disallowed executable or network key in theme: $key');
+      }
+    }
+
     final version = decoded['schemaVersion'];
     if (version is! int || version < 1 || version > 1) {
       throw FormatException('Unsupported theme schemaVersion: $version');
     }
     final name = decoded['name'];
-    if (name is! String || name.trim().isEmpty || name.length > 80) {
-      throw const FormatException('Invalid theme name.');
+    if (name is! String ||
+        name.trim().isEmpty ||
+        name.length > 80 ||
+        _containsUnsafeText(name)) {
+      throw const FormatException('Invalid or unsafe theme name.');
     }
-    final id = (decoded['id'] as String?)?.trim();
-    final safeId = (id != null && id.isNotEmpty && id.length <= 80)
-        ? id
+
+    final rawAuthor = decoded['author'];
+    if (rawAuthor is String &&
+        (rawAuthor.length > 60 || _containsUnsafeText(rawAuthor))) {
+      throw const FormatException('Invalid or unsafe theme author.');
+    }
+
+    final rawId = (decoded['id'] as String?)?.trim();
+    if (rawId != null &&
+        rawId.isNotEmpty &&
+        (!RegExp(r'^[a-zA-Z0-9._\-]{1,64}$').hasMatch(rawId) ||
+            rawId.contains('..'))) {
+      throw const FormatException('Unsafe theme identifier characters.');
+    }
+    final safeId = (rawId != null && rawId.isNotEmpty)
+        ? rawId
         : 'imported-${DateTime.now().millisecondsSinceEpoch}';
 
     double numField(String k, double fallback, double min, double max) {
@@ -201,6 +242,23 @@ class SoundBloomThemeConfig {
           ? decoded['auroraCornerOnly'] as bool
           : false,
     );
+  }
+
+  static bool _containsUnsafeText(String input) {
+    final lower = input.toLowerCase();
+    for (final code in input.codeUnits) {
+      if (code < 0x20 && code != 0x09 && code != 0x0A && code != 0x0D) {
+        return true;
+      }
+    }
+    return lower.contains('<script') ||
+        lower.contains('</script') ||
+        lower.contains('javascript:') ||
+        lower.contains('vbscript:') ||
+        lower.contains('data:text/html') ||
+        RegExp(r'on[a-z]{2,}\s*=').hasMatch(lower) ||
+        input.contains('<') ||
+        input.contains('>');
   }
 
   SoundBloomThemeConfig copyWith({

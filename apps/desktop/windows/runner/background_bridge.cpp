@@ -558,10 +558,21 @@ void SoundBloomBackgroundBridge::ClearSmtcMetadata() {
 
 void SoundBloomBackgroundBridge::PublishSmtcMetadata(
     const flutter::EncodableMap& payload) {
-  const std::wstring title = Utf8ToWide(LookupString(payload, "title"));
-  const std::wstring artist = Utf8ToWide(LookupString(payload, "artist"));
-  const std::wstring album = Utf8ToWide(LookupString(payload, "album"));
-  const std::wstring artwork_path = Utf8ToWide(LookupString(payload, "artworkPath"));
+  const auto trim_cap = [](std::wstring s, size_t max_chars) {
+    if (s.size() > max_chars) s.resize(max_chars);
+    return s;
+  };
+  const std::wstring title = trim_cap(Utf8ToWide(LookupString(payload, "title")), 256);
+  const std::wstring artist = trim_cap(Utf8ToWide(LookupString(payload, "artist")), 256);
+  const std::wstring album = trim_cap(Utf8ToWide(LookupString(payload, "album")), 256);
+  std::wstring artwork_path = trim_cap(Utf8ToWide(LookupString(payload, "artworkPath")), 1024);
+  if (!artwork_path.empty()) {
+    const bool is_unc = artwork_path.rfind(L"\\\\", 0) == 0;
+    const DWORD attrs = is_unc ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(artwork_path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      artwork_path.clear();
+    }
+  }
   const bool is_playing = LookupBool(payload, "isPlaying", false);
   const bool can_next = LookupBool(payload, "canGoNext", false);
   const bool can_prev = LookupBool(payload, "canGoPrevious", false);

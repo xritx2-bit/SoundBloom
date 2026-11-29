@@ -17,11 +17,48 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace soundbloom {
 namespace {
+
+constexpr uint64_t kMaxFramesPerRead = 65536;
+constexpr uint16_t kMaxSupportedChannels = 8;
+constexpr uint32_t kMinSampleRateHz = 8000;
+constexpr uint32_t kMaxSampleRateHz = 768000;
+
+bool is_valid_audio_geometry(uint32_t sample_rate_hz, uint16_t channels) {
+  return sample_rate_hz >= kMinSampleRateHz &&
+         sample_rate_hz <= kMaxSampleRateHz &&
+         channels >= 1 &&
+         channels <= kMaxSupportedChannels;
+}
+
+bool is_safe_local_audio_path(const std::string& utf8_path) {
+  if (utf8_path.empty() || utf8_path.size() > 4096) return false;
+  if (utf8_path.find('\0') != std::string::npos) return false;
+
+  // Block UNC shares (\\server\share) and network schemes to prevent MF/OS SSRF or NTLM leaks
+  if (utf8_path.size() >= 2 &&
+      ((utf8_path[0] == '\\' && utf8_path[1] == '\\') ||
+       (utf8_path[0] == '/' && utf8_path[1] == '/'))) {
+    return false;
+  }
+
+  std::string prefix;
+  for (size_t i = 0; i < std::min<size_t>(utf8_path.size(), 16); ++i) {
+    prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(utf8_path[i]))));
+  }
+  for (const char* scheme : {"http://", "https://", "ftp://", "smb://", "file://", "rtsp://", "mms://", "\\\\?\\unc\\"}) {
+    if (prefix.rfind(scheme, 0) == 0) {
+      return false;
+    }
+  }
+  return true;
+}
 
 std::wstring utf8_to_wide(const std::string& utf8) {
   if (utf8.empty()) return {};
@@ -41,15 +78,20 @@ std::string lower_extension(const std::string& path) {
   return ext;
 }
 
+inline double finite_sample(double s) {
+  return std::isfinite(s) ? std::clamp(s, -1.0, 1.0) : 0.0;
+}
+
 void downmix_to_stereo_f64(const float* src, double* dst, uint64_t frames, uint16_t channels) {
+  if (!src || !dst || channels == 0) return;
   for (uint64_t i = 0; i < frames; ++i) {
     if (channels == 1) {
-      const double s = static_cast<double>(src[i]);
+      const double s = finite_sample(static_cast<double>(src[i]));
       dst[i * 2] = s;
       dst[i * 2 + 1] = s;
     } else {
-      dst[i * 2] = static_cast<double>(src[i * channels]);
-      dst[i * 2 + 1] = static_cast<double>(src[i * channels + 1]);
+      dst[i * 2] = finite_sample(static_cast<double>(src[i * channels]));
+      dst[i * 2 + 1] = finite_sample(static_cast<double>(src[i * channels + 1]));
     }
   }
 }
@@ -75,9 +117,14 @@ class FlacDecoder final : public AudioDecoder {
   const DecodedAudioInfo& info() const override { return info_; }
 
   uint64_t read_frames_f64(double* out_stereo, uint64_t frame_count) override {
-    if (!handle_ || frame_count == 0) return 0;
-    scratch_i32_.resize(static_cast<size_t>(frame_count * handle_->channels));
-    const uint64_t read = drflac_read_pcm_frames_s32(handle_, frame_count, scratch_i32_.data());
+    if (!handle_ || !out_stereo || frame_count == 0 ||
+        !is_valid_audio_geometry(handle_->sampleRate, handle_->channels)) {
+      return 0;
+    }
+    const uint64_t capped = std::min(frame_count, kMaxFramesPerRead);
+    const size_t total_samples = static_cast<size_t>(capped) * static_cast<size_t>(handle_->channels);
+    scratch_i32_.resize(total_samples);
+    const uint64_t read = drflac_read_pcm_frames_s32(handle_, capped, scratch_i32_.data());
     constexpr double inv_i32 = 1.0 / 2147483648.0;
     for (uint64_t i = 0; i < read; ++i) {
       if (handle_->channels == 1) {
@@ -121,8 +168,13 @@ class WavDecoder final : public AudioDecoder {
   const DecodedAudioInfo& info() const override { return info_; }
 
   uint64_t read_frames_f64(double* out_stereo, uint64_t frame_count) override {
-    scratch_i32_.resize(static_cast<size_t>(frame_count * wav_.channels));
-    const uint64_t read = drwav_read_pcm_frames_s32(&wav_, frame_count, scratch_i32_.data());
+    if (!out_stereo || frame_count == 0 ||
+        !is_valid_audio_geometry(wav_.sampleRate, wav_.channels)) {
+      return 0;
+    }
+    const uint64_t capped = std::min(frame_count, kMaxFramesPerRead);
+    scratch_i32_.resize(static_cast<size_t>(capped) * static_cast<size_t>(wav_.channels));
+    const uint64_t read = drwav_read_pcm_frames_s32(&wav_, capped, scratch_i32_.data());
     constexpr double inv_i32 = 1.0 / 2147483648.0;
     for (uint64_t i = 0; i < read; ++i) {
       if (wav_.channels == 1) {
@@ -166,8 +218,13 @@ class Mp3Decoder final : public AudioDecoder {
   const DecodedAudioInfo& info() const override { return info_; }
 
   uint64_t read_frames_f64(double* out_stereo, uint64_t frame_count) override {
-    scratch_f32_.resize(static_cast<size_t>(frame_count * mp3_.channels));
-    const uint64_t read = drmp3_read_pcm_frames_f32(&mp3_, frame_count, scratch_f32_.data());
+    if (!out_stereo || frame_count == 0 ||
+        !is_valid_audio_geometry(mp3_.sampleRate, static_cast<uint16_t>(mp3_.channels))) {
+      return 0;
+    }
+    const uint64_t capped = std::min(frame_count, kMaxFramesPerRead);
+    scratch_f32_.resize(static_cast<size_t>(capped) * static_cast<size_t>(mp3_.channels));
+    const uint64_t read = drmp3_read_pcm_frames_f32(&mp3_, capped, scratch_f32_.data());
     downmix_to_stereo_f64(scratch_f32_.data(), out_stereo, read, static_cast<uint16_t>(mp3_.channels));
     return read;
   }
@@ -216,6 +273,13 @@ class MediaFoundationDecoder final : public AudioDecoder {
       native_type->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &native_sr);
       native_type->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &native_ch);
       native_type->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &native_bits);
+    }
+
+    if (native_sr < kMinSampleRateHz || native_sr > kMaxSampleRateHz ||
+        native_ch == 0 || native_ch > kMaxSupportedChannels) {
+      MFShutdown();
+      out_error = "Malformed audio stream header (invalid sample rate or channel count)";
+      return nullptr;
     }
 
     Microsoft::WRL::ComPtr<IMFMediaType> pcm_type;
@@ -309,6 +373,9 @@ class MediaFoundationDecoder final : public AudioDecoder {
     buffer_f32_.clear();
     buffer_offset_ = 0;
     if (info_.sample_rate_hz == 0) return false;
+    if (frame_index > (std::numeric_limits<uint64_t>::max() / 10000000ULL)) {
+      return false;
+    }
     PROPVARIANT var;
     PropVariantInit(&var);
     var.vt = VT_I8;
@@ -331,21 +398,41 @@ class MediaFoundationDecoder final : public AudioDecoder {
 }  // namespace
 
 std::unique_ptr<AudioDecoder> open_audio_decoder(const std::string& utf8_path, std::string& out_error) {
+  if (!is_safe_local_audio_path(utf8_path)) {
+    out_error = "Rejected unsafe or unsupported remote/UNC audio path";
+    return nullptr;
+  }
+
   const std::wstring wpath = utf8_to_wide(utf8_path);
   const std::string ext = lower_extension(utf8_path);
 
   if (ext == ".flac") {
     if (drflac* f = drflac_open_file_w(wpath.c_str(), nullptr)) {
+      if (!is_valid_audio_geometry(f->sampleRate, static_cast<uint16_t>(f->channels))) {
+        drflac_close(f);
+        out_error = "Invalid FLAC header geometry";
+        return nullptr;
+      }
       return std::make_unique<FlacDecoder>(f);
     }
   } else if (ext == ".wav") {
     drwav w{};
     if (drwav_init_file_w(&w, wpath.c_str(), nullptr)) {
+      if (!is_valid_audio_geometry(w.sampleRate, static_cast<uint16_t>(w.channels))) {
+        drwav_uninit(&w);
+        out_error = "Invalid WAV header geometry";
+        return nullptr;
+      }
       return std::make_unique<WavDecoder>(w);
     }
   } else if (ext == ".mp3") {
     drmp3 m{};
     if (drmp3_init_file_w(&m, wpath.c_str(), nullptr)) {
+      if (!is_valid_audio_geometry(m.sampleRate, static_cast<uint16_t>(m.channels))) {
+        drmp3_uninit(&m);
+        out_error = "Invalid MP3 header geometry";
+        return nullptr;
+      }
       return std::make_unique<Mp3Decoder>(m);
     }
   }

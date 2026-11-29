@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace soundbloom {
 namespace {
@@ -341,6 +342,7 @@ void WasapiEngine::set_dsp_settings(const SbDspSettings& settings) {
 }
 
 void WasapiEngine::set_volume(double volume) {
+  if (!std::isfinite(volume)) return;
   volume_ = std::clamp(volume, 0.0, 1.0);
 }
 
@@ -409,7 +411,16 @@ int32_t WasapiEngine::seek_ms(uint64_t position_ms) {
   std::lock_guard<std::mutex> lock(state_mutex_);
   if (!active_decoder_) return -1;
   const uint32_t sr = active_decoder_->info().sample_rate_hz;
-  const uint64_t target_frame = (position_ms * sr) / 1000ULL;
+  if (sr == 0) return -1;
+  const uint64_t whole_sec = position_ms / 1000ULL;
+  const uint64_t rem_ms = position_ms % 1000ULL;
+  if (whole_sec > (std::numeric_limits<uint64_t>::max() / sr) - 1) {
+    return -1;
+  }
+  uint64_t target_frame = whole_sec * sr + (rem_ms * sr) / 1000ULL;
+  if (active_decoder_->info().total_frames > 0) {
+    target_frame = std::min(target_frame, active_decoder_->info().total_frames);
+  }
   if (!active_decoder_->seek_frame(target_frame)) return -1;
   frames_consumed_ = target_frame;
   return 0;
@@ -443,7 +454,8 @@ void WasapiEngine::push_pcm_tap(const double* stereo, uint64_t frames) {
 
 int32_t WasapiEngine::read_pcm_tap(float* out_interleaved_stereo, int32_t max_frames) {
   if (!out_interleaved_stereo || max_frames <= 0) return 0;
-  const size_t take = std::min<size_t>(static_cast<size_t>(max_frames), kTapCapacityFrames);
+  const size_t clamped = static_cast<size_t>(std::min<int32_t>(max_frames, 16384));
+  const size_t take = std::min<size_t>(clamped, kTapCapacityFrames);
   const size_t w = tap_write_pos_.load(std::memory_order_acquire);
   const size_t start = (w >= take) ? (w - take) : 0;
   for (size_t i = 0; i < take; ++i) {

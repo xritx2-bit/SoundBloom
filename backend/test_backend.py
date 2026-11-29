@@ -1,42 +1,253 @@
-"""Basic security & Workshop API validation tests for SoundBloom optional backend."""
+"""Defensive security & regression tests for SoundBloom Backend API.
 
+Executable both directly via `python -m unittest backend/test_backend.py`
+and via `pytest`.
+"""
+
+import base64
+import hashlib
+import hmac
 import os
+import sqlite3
+import struct
 import tempfile
+import time
+import unittest
+from contextlib import closing
 from pathlib import Path
 
-os.environ["SOUNDBLOOM_DB_PATH"] = str(Path(tempfile.gettempdir()) / "soundbloom_backend_test.sqlite3")
+os.environ["SOUNDBLOOM_ENV"] = "test"
+os.environ["SOUNDBLOOM_JWT_SECRET"] = "test-only-32-byte-minimum-hmac-secret-value"
+os.environ["SOUNDBLOOM_DB_PATH"] = str(Path(tempfile.gettempdir()) / "soundbloom_backend_sec_test.sqlite3")
 
-from fastapi.testclient import TestClient  # noqa: E402
-from main import app  # noqa: E402
+from fastapi.testclient import TestClient
+from main import app, reset_security_state_for_tests
 
 
-def test_register_login_and_workshop_publish() -> None:
-    db_file = Path(os.environ["SOUNDBLOOM_DB_PATH"])
-    if db_file.exists():
-        db_file.unlink()
-
-    client = TestClient(app)
-    assert client.get("/health").json() == {"status": "ok"}
-
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={"email": "audiophile@example.com", "display_name": "Listener", "password": "strong-password-123"},
+def _totp_now(secret_b32: str) -> str:
+    padded = secret_b32 + "=" * ((8 - len(secret_b32) % 8) % 8)
+    key = base64.b32decode(padded)
+    counter = int(time.time()) // 30
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = (
+        ((digest[offset] & 0x7F) << 24)
+        | (digest[offset + 1] << 16)
+        | (digest[offset + 2] << 8)
+        | digest[offset + 3]
     )
-    assert reg.status_code == 200
-    token = reg.json()["token"]
+    return f"{code % 1_000_000:06d}"
 
-    pub = client.post(
-        "/api/v1/workshop/themes",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "name": "Ice Bloom",
-            "author": "Listener",
-            "themeJson": '{"schemaVersion": 1, "name": "Ice Bloom"}',
-        },
-    )
-    assert pub.status_code == 200
-    assert pub.json()["name"] == "Ice Bloom"
 
-    listed = client.get("/api/v1/workshop/themes")
-    assert listed.status_code == 200
-    assert len(listed.json()) == 1
+class BackendSecurityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_security_state_for_tests()
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        db_file = Path(self.tmp_dir.name) / "test.sqlite3"
+        os.environ["SOUNDBLOOM_DB_PATH"] = str(db_file)
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        self.client.close()
+        self.tmp_dir.cleanup()
+
+    def _register_and_login(self, email: str, name: str, pw: str = "StrongPass!2026") -> dict:
+        reg = self.client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "display_name": name, "password": pw},
+        )
+        self.assertEqual(reg.status_code, 200)
+        verify_tok = reg.json().get("devVerificationToken")
+        self.assertIsNotNone(verify_tok)
+        self.assertEqual(
+            self.client.post("/api/v1/auth/verify-email", json={"token": verify_tok}).status_code,
+            200,
+        )
+        login = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": pw, "device_label": "UnitTestPC"},
+        )
+        self.assertEqual(login.status_code, 200)
+        return login.json()
+
+    def test_argon2id_anti_enumeration_refresh_rotation_and_reuse_revocation(self) -> None:
+        res1 = self.client.post(
+            "/api/v1/auth/register",
+            json={"email": "alice@example.com", "display_name": "Alice", "password": "StrongPass!2026"},
+        )
+        self.assertEqual(res1.status_code, 200)
+        # Duplicate email registration must NOT reveal existence via 409 oracle
+        res_dup = self.client.post(
+            "/api/v1/auth/register",
+            json={"email": "alice@example.com", "display_name": "Alice", "password": "StrongPass!2026"},
+        )
+        self.assertEqual(res_dup.status_code, 200)
+        self.assertEqual(res_dup.json()["status"], "verification_pending")
+
+        # Verify password hash stored as Argon2id, never plaintext
+        with closing(sqlite3.connect(os.environ["SOUNDBLOOM_DB_PATH"])) as conn:
+            phash = conn.execute("SELECT password_hash FROM users WHERE email = 'alice@example.com'").fetchone()[0]
+        self.assertTrue(phash.startswith("$argon2id$"))
+        self.assertNotIn("StrongPass!2026", phash)
+
+        auth = self._register_and_login("bob@example.com", "Bob")
+        old_refresh = auth["refreshToken"]
+        rot = self.client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+        self.assertEqual(rot.status_code, 200)
+        new_access = rot.json()["accessToken"]
+
+        # Replaying old single-use refresh token triggers reuse detection and revokes family!
+        replay = self.client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
+        self.assertEqual(replay.status_code, 401)
+        sessions = self.client.get(
+            "/api/v1/auth/sessions", headers={"Authorization": f"Bearer {new_access}"}
+        )
+        self.assertEqual(sessions.status_code, 401)
+
+    def test_mfa_totp_password_reset_and_logout_all_devices(self) -> None:
+        auth = self._register_and_login("mfa@example.com", "MFAUser")
+        headers = {"Authorization": f"Bearer {auth['accessToken']}"}
+
+        setup = self.client.post("/api/v1/auth/mfa/setup", headers=headers)
+        self.assertEqual(setup.status_code, 200)
+        secret_b32 = setup.json()["secretBase32"]
+        code = _totp_now(secret_b32)
+        self.assertEqual(
+            self.client.post("/api/v1/auth/mfa/enable", headers=headers, json={"code": code}).status_code,
+            200,
+        )
+
+        # Login without TOTP fails now
+        no_totp = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "mfa@example.com", "password": "StrongPass!2026"},
+        )
+        self.assertEqual(no_totp.status_code, 401)
+
+        with_totp = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "mfa@example.com", "password": "StrongPass!2026", "totp_code": _totp_now(secret_b32)},
+        )
+        self.assertEqual(with_totp.status_code, 200)
+
+        # Logout-all revokes all device sessions
+        h2 = {"Authorization": f"Bearer {with_totp.json()['accessToken']}"}
+        self.assertEqual(self.client.post("/api/v1/auth/logout-all", headers=h2).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/sessions", headers=headers).status_code, 401)
+
+    def test_bola_ownership_rbac_and_workshop_xss_rejection(self) -> None:
+        alice = self._register_and_login("alice2@example.com", "Alice2")
+        bob = self._register_and_login("bob2@example.com", "Bob2")
+        h_alice = {"Authorization": f"Bearer {alice['accessToken']}"}
+        h_bob = {"Authorization": f"Bearer {bob['accessToken']}"}
+
+        # BOLA check on synced playlists
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/playlists/pl-1",
+                headers=h_alice,
+                json={"payloadJson": '{"tracks": ["t1"]}'},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/playlists/pl-1", headers=h_bob).status_code,
+            404,
+        )
+
+        # Stored XSS rejected on Workshop publish
+        xss = self.client.post(
+            "/api/v1/workshop/themes",
+            headers=h_alice,
+            json={
+                "name": "<script>alert(1)</script>",
+                "description": "bad",
+                "themeJson": '{"schemaVersion": 1, "name": "Ok"}',
+            },
+        )
+        self.assertEqual(xss.status_code, 400)
+
+        # Unknown shader/executable keys rejected in .sbtheme JSON
+        evil_key = self.client.post(
+            "/api/v1/workshop/themes",
+            headers=h_alice,
+            json={
+                "name": "Valid Name",
+                "themeJson": '{"schemaVersion": 1, "name": "Valid", "shaderCode": "evil()"}',
+            },
+        )
+        self.assertEqual(evil_key.status_code, 400)
+
+        # Valid publish + cross-user delete forbidden (BOLA)
+        pub = self.client.post(
+            "/api/v1/workshop/themes",
+            headers=h_alice,
+            json={
+                "name": "Ice Bloom",
+                "description": "Clean preset",
+                "themeJson": '{"schemaVersion": 1, "name": "Ice Bloom"}',
+            },
+        )
+        self.assertEqual(pub.status_code, 200)
+        tid = pub.json()["id"]
+        self.assertEqual(self.client.delete(f"/api/v1/workshop/themes/{tid}", headers=h_bob).status_code, 403)
+
+        # Regular user cannot invoke moderator route (privilege escalation check)
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/admin/workshop/themes/{tid}/moderation",
+                headers=h_bob,
+                json={"status": "quarantined"},
+            ).status_code,
+            403,
+        )
+
+        # Account data export & deletion
+        exp = self.client.get("/api/v1/account/export", headers=h_alice)
+        self.assertEqual(exp.status_code, 200)
+        self.assertEqual(len(exp.json()["publishedThemes"]), 1)
+        self.assertEqual(self.client.delete("/api/v1/account", headers=h_alice).status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/account/export", headers=h_alice).status_code, 401)
+
+    def test_sqli_bruteforce_lockout_and_password_reset_revocation(self) -> None:
+        auth = self._register_and_login("reset@example.com", "ResetUser")
+        old_headers = {"Authorization": f"Bearer {auth['accessToken']}"}
+
+        # SQL injection attempt in login email fails cleanly without DB error
+        sqli = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "' OR '1'='1' --", "password": "x"},
+        )
+        self.assertEqual(sqli.status_code, 401)
+
+        # Brute-force failed logins trigger account lockout (429) after 8 failures
+        for _ in range(8):
+            r = self.client.post(
+                "/api/v1/auth/login",
+                json={"email": "reset@example.com", "password": "wrong-password"},
+            )
+            self.assertEqual(r.status_code, 401)
+        locked = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "reset@example.com", "password": "StrongPass!2026"},
+        )
+        self.assertEqual(locked.status_code, 429)
+
+        # Password reset revokes prior active sessions
+        reset_req = self.client.post(
+            "/api/v1/auth/password-reset/request",
+            json={"email": "reset@example.com"},
+        )
+        self.assertEqual(reset_req.status_code, 200)
+        reset_tok = reset_req.json()["devResetToken"]
+        confirm = self.client.post(
+            "/api/v1/auth/password-reset/confirm",
+            json={"token": reset_tok, "new_password": "NewStrongPass!2026"},
+        )
+        self.assertEqual(confirm.status_code, 200)
+        self.assertEqual(self.client.get("/api/v1/auth/sessions", headers=old_headers).status_code, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()

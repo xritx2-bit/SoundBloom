@@ -251,23 +251,26 @@ class NativeAudioLibrary {
   final _GetSignalPathDart getSignalPath;
   final _ReadTapDart readPcmTap;
 
-  /// Attempts to locate and load `soundbloom_audio.dll` without throwing if unbuilt.
+  /// Attempts to locate and load `soundbloom_audio.dll` using safe explicit/app paths
+  /// (never searching arbitrary working directories first to block CWD DLL preloading).
   static NativeAudioLibrary? tryLoad({String? explicitPath}) {
     if (!Platform.isWindows) return null;
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[
-      if (explicitPath != null) explicitPath,
-      'soundbloom_audio.dll',
+      if (explicitPath != null && explicitPath.isNotEmpty) explicitPath,
       '$exeDir\\soundbloom_audio.dll',
-      'packages\\audio_engine\\native\\build\\Release\\soundbloom_audio.dll',
-      'packages\\audio_engine\\native\\build\\Debug\\soundbloom_audio.dll',
+      '${Directory.current.path}\\packages\\audio_engine\\native\\build\\Release\\soundbloom_audio.dll',
+      '${Directory.current.path}\\packages\\audio_engine\\native\\build\\Debug\\soundbloom_audio.dll',
+      '${Directory.current.path}\\native\\build\\Release\\soundbloom_audio.dll',
+      '${Directory.current.path}\\native\\build\\Debug\\soundbloom_audio.dll',
     ];
     for (final path in candidates) {
+      if (!File(path).existsSync()) continue;
       try {
         final lib = DynamicLibrary.open(path);
         return NativeAudioLibrary._(lib);
       } catch (_) {
-        // Continue probing candidate paths.
+        // Continue probing verified absolute candidate paths.
       }
     }
     return null;

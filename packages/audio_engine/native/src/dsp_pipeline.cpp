@@ -8,18 +8,27 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
+double sanitize_finite(double value, double fallback) {
+  return std::isfinite(value) ? value : fallback;
+}
+
 BiquadState build_biquad(const SbDspBand& band, uint32_t sample_rate_hz) {
   BiquadState st{};
-  if (!band.enabled || std::abs(band.gain_db) < 1e-6 || sample_rate_hz == 0 ||
-      band.frequency_hz <= 0.0 || band.frequency_hz >= sample_rate_hz * 0.495) {
+  const double freq = sanitize_finite(band.frequency_hz, 0.0);
+  const double gain = sanitize_finite(band.gain_db, 0.0);
+  const double raw_q = sanitize_finite(band.q, 1.0);
+  if (!band.enabled || std::abs(gain) < 1e-6 || sample_rate_hz == 0 ||
+      freq <= 0.0 || freq >= sample_rate_hz * 0.495 ||
+      band.filter_type < 0 || band.filter_type > 2) {
     return st;
   }
 
-  const double a = std::pow(10.0, band.gain_db / 40.0);
-  const double w = 2.0 * kPi * band.frequency_hz / static_cast<double>(sample_rate_hz);
+  const double clamped_gain = std::clamp(gain, -36.0, 24.0);
+  const double a = std::pow(10.0, clamped_gain / 40.0);
+  const double w = 2.0 * kPi * freq / static_cast<double>(sample_rate_hz);
   const double sin_w = std::sin(w);
   const double cos_w = std::cos(w);
-  const double q = std::clamp(band.q, 0.1, 24.0);
+  const double q = std::clamp(raw_q, 0.1, 24.0);
   const double alpha = sin_w / (2.0 * q);
 
   double b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0;
@@ -51,6 +60,9 @@ BiquadState build_biquad(const SbDspBand& band, uint32_t sample_rate_hz) {
     }
   }
 
+  if (!std::isfinite(a0) || std::abs(a0) < 1e-12) {
+    return BiquadState{};
+  }
   st.b0 = b0 / a0;
   st.b1 = b1 / a0;
   st.b2 = b2 / a0;
@@ -60,6 +72,7 @@ BiquadState build_biquad(const SbDspBand& band, uint32_t sample_rate_hz) {
 }
 
 inline double soft_limit(double x) {
+  if (!std::isfinite(x)) return 0.0;
   constexpr double kThreshold = 0.94406; // -0.5 dBFS
   const double ax = std::abs(x);
   if (ax <= kThreshold) return x;
@@ -72,9 +85,10 @@ inline double soft_limit(double x) {
 
 void DspPipeline::configure(const SbDspSettings& settings, uint32_t sample_rate_hz) {
   settings_ = settings;
-  sample_rate_hz_ = sample_rate_hz > 0 ? sample_rate_hz : 48000;
-  preamp_linear_ = std::pow(10.0, std::clamp(settings_.preamp_db, -24.0, 12.0) / 20.0);
-  const double bal = std::clamp(settings_.balance, -1.0, 1.0);
+  sample_rate_hz_ = (sample_rate_hz >= 8000 && sample_rate_hz <= 768000) ? sample_rate_hz : 48000;
+  const double preamp = std::clamp(sanitize_finite(settings_.preamp_db, 0.0), -24.0, 12.0);
+  preamp_linear_ = std::pow(10.0, preamp / 20.0);
+  const double bal = std::clamp(sanitize_finite(settings_.balance, 0.0), -1.0, 1.0);
   left_gain_ = bal > 0.0 ? (1.0 - bal) : 1.0;
   right_gain_ = bal < 0.0 ? (1.0 + bal) : 1.0;
   active_band_count_ = std::clamp(settings_.band_count, 0, 32);
@@ -84,7 +98,7 @@ void DspPipeline::configure(const SbDspSettings& settings, uint32_t sample_rate_
 }
 
 void DspPipeline::process_stereo_f64(double* interleaved_stereo, uint64_t frames) {
-  if (settings_.bypass) return;
+  if (!interleaved_stereo || frames == 0 || settings_.bypass) return;
 
   const double crossfeed_alpha =
       sample_rate_hz_ > 0 ? std::exp(-2.0 * kPi * 700.0 / sample_rate_hz_) : 0.9;

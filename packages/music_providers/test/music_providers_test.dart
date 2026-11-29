@@ -47,5 +47,16 @@ void main() {
     expect(uri.queryParameters['id'], 'song-42');
     expect(uri.queryParameters['t'], isNotEmpty);
     expect(uri.queryParameters['s'], isNotEmpty);
+
+    // Reject metadata SSRF and embedded userinfo in OpenSubsonic serverUrl
+    final evilProvider = OpenSubsonicProvider(
+      serverUrl: 'http://169.254.169.254/latest',
+      username: 'u',
+      password: 'p',
+    );
+    expect(
+      () => evilProvider.buildStreamUri('1'),
+      throwsA(isA<SecurityValidationException>()),
+    );
   });
 }

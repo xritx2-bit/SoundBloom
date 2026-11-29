@@ -39,10 +39,17 @@ add_definitions(-DUNICODE -D_UNICODE)
 # of modifying this function.
 function(APPLY_STANDARD_SETTINGS TARGET)
   target_compile_features(${TARGET} PUBLIC cxx_std_17)
-  target_compile_options(${TARGET} PRIVATE /W4 /WX /wd4100)
+  target_compile_options(${TARGET} PRIVATE /W4 /WX /wd4100 /GS /sdl /guard:cf)
   target_compile_options(${TARGET} PRIVATE /EHsc)
   target_compile_definitions(${TARGET} PRIVATE "_HAS_EXCEPTIONS=0")
   target_compile_definitions(${TARGET} PRIVATE "$<$<CONFIG:Debug>:_DEBUG>")
+  target_link_options(${TARGET} PRIVATE
+    /DYNAMICBASE
+    /HIGHENTROPYVA
+    /NXCOMPAT
+    /GUARD:CF
+    /DEPENDENTLOADFLAG:0x800
+  )
 endfunction()
 
 # Flutter library and tool build rules.

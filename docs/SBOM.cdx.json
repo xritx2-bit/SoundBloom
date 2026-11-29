@@ -1,0 +1,165 @@
+﻿{
+    "bomFormat":  "CycloneDX",
+    "specVersion":  "1.5",
+    "version":  1,
+    "metadata":  {
+                     "timestamp":  "2026-11-29T23:02:38Z",
+                     "component":  {
+                                       "type":  "application",
+                                       "name":  "SoundBloom",
+                                       "version":  "0.1.0"
+                                   }
+                 },
+    "components":  [
+                       {
+                           "type":  "library",
+                           "name":  "soundbloom_desktop",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/soundbloom_desktop@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "app_core",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/app_core@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "audio_engine",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/audio_engine@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "audio_output",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/audio_output@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "audio_studio",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/audio_studio@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "design_system",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/design_system@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "discovery_engine",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/discovery_engine@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "dsp_engine",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/dsp_engine@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "immersive_engine",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/immersive_engine@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "local_storage",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/local_storage@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "music_library",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/music_library@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "music_providers",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/music_providers@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "playback_clock",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/playback_clock@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "playback_state",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/playback_state@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "theme_studio",
+                           "version":  "0.1.0",
+                           "purl":  "pkg:pub/theme_studio@0.1.0"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "fastapi",
+                           "version":  "fastapi\u003e=0.115.0",
+                           "purl":  "pkg:pypi/fastapi"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "uvicorn",
+                           "version":  "uvicorn\u003e=0.30.0",
+                           "purl":  "pkg:pypi/uvicorn"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "pydantic",
+                           "version":  "pydantic\u003e=2.8.0",
+                           "purl":  "pkg:pypi/pydantic"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "PyNaCl",
+                           "version":  "PyNaCl\u003e=1.5.0",
+                           "purl":  "pkg:pypi/PyNaCl"
+                       },
+                       {
+                           "type":  "library",
+                           "name":  "httpx",
+                           "version":  "httpx\u003e=0.27.0",
+                           "purl":  "pkg:pypi/httpx"
+                       },
+                       {
+                           "license":  "Unlicense / MIT-0",
+                           "name":  "dr_flac",
+                           "version":  "single-header-permissive",
+                           "type":  "library"
+                       },
+                       {
+                           "license":  "Unlicense / MIT-0",
+                           "name":  "dr_wav",
+                           "version":  "single-header-permissive",
+                           "type":  "library"
+                       },
+                       {
+                           "license":  "Unlicense / MIT-0",
+                           "name":  "dr_mp3",
+                           "version":  "single-header-permissive",
+                           "type":  "library"
+                       },
+                       {
+                           "license":  "Microsoft Windows SDK",
+                           "name":  "Windows WASAPI \u0026 Media Foundation",
+                           "version":  "Windows SDK 10.0.26100.0",
+                           "type":  "library"
+                       },
+                       {
+                           "license":  "Public Domain",
+                           "name":  "winsqlite3 / sqlite3",
+                           "version":  "SQLite3 + Dart FFI",
+                           "type":  "library"
+                       }
+                   ]
+}

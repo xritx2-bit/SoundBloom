@@ -1,0 +1,54 @@
+name: SoundBloom Security Gate
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  secret-and-supply-chain:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run repository secret scan
+        shell: pwsh
+        run: ./scripts/security_scan.ps1
+      - name: Generate CycloneDX SBOM
+        shell: pwsh
+        run: ./scripts/generate_sbom.ps1
+
+  backend-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r backend/requirements.txt ruff
+      - run: ruff check backend
+      - run: python -m unittest discover -s backend -p "test_*.py" -v
+
+  native-and-flutter-security:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build native C++20 engine + run native security & fuzz tests
+        shell: pwsh
+        run: |
+          cmake -S packages/audio_engine/native -B packages/audio_engine/native/build
+          cmake --build packages/audio_engine/native/build --config Release
+          ./packages/audio_engine/native/build/Release/soundbloom_audio_security_tests.exe
+      - name: Run Dart/Flutter security suites & static analysis
+        shell: pwsh
+        run: |
+          cd packages/app_core; dart test; cd ../..
+          cd packages/local_storage; dart test; cd ../..
+          cd packages/theme_studio; flutter test; cd ../..
+          cd packages/music_providers; dart test; cd ../..
+          cd packages/playback_state; dart test; cd ../..
+          cd apps/desktop; flutter test; cd ../..
+          dart analyze packages/app_core packages/audio_engine packages/local_storage packages/music_providers packages/theme_studio packages/playback_state apps/desktop

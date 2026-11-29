@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  app_core:
+    path: ../../packages/app_core
   design_system:
     path: ../../packages/design_system
   immersive_engine:

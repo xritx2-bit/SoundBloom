@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:app_core/app_core.dart';
@@ -7,6 +6,23 @@ import 'package:crypto/crypto.dart';
 import 'package:local_storage/local_storage.dart';
 
 import 'provider_interface.dart';
+
+String? _validatedOptionalMediaUrl(
+  String? candidate, {
+  bool allowHttpStream = true,
+  bool allowLocalSelfHosted = false,
+}) {
+  if (candidate == null || candidate.trim().isEmpty) return null;
+  try {
+    return SoundBloomUrlSecurity.validateExternalUriSync(
+      candidate,
+      allowHttpStream: allowHttpStream,
+      allowLocalSelfHosted: allowLocalSelfHosted,
+    ).toString();
+  } on SecurityValidationException {
+    return null;
+  }
+}
 
 /// Offline-first local music library provider backed by SQLite.
 class LocalCatalogProvider implements MusicCatalogProvider {
@@ -34,13 +50,16 @@ class LocalCatalogProvider implements MusicCatalogProvider {
 
   @override
   Future<ProviderSearchResults> search(String query, {int limit = 25}) async {
-    final results = database.searchTracks(query).take(limit).toList(growable: false);
+    final safeLimit = limit.clamp(1, 100);
+    final results =
+        database.searchTracks(query).take(safeLimit).toList(growable: false);
     return ProviderSearchResults(providerId: capabilities.providerId, tracks: results);
   }
 
   @override
   Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 25}) async {
-    return database.getAllTracks().take(limit).toList(growable: false);
+    final safeLimit = limit.clamp(1, 100);
+    return database.getAllTracks().take(safeLimit).toList(growable: false);
   }
 }
 
@@ -80,6 +99,7 @@ class OpenSubsonicProvider implements MusicCatalogProvider {
     final salt = List<int>.generate(8, (_) => Random.secure().nextInt(256))
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
+    // Subsonic token protocol uses salted hash rather than raw plaintext password query param
     final token = md5.convert(utf8.encode('$password$salt')).toString();
     return <String, String>{
       'u': username,
@@ -92,7 +112,10 @@ class OpenSubsonicProvider implements MusicCatalogProvider {
   }
 
   Uri buildStreamUri(String songId) {
-    final base = Uri.parse(serverUrl.trim().replaceAll(RegExp(r'/$'), ''));
+    final base = SoundBloomUrlSecurity.validateExternalUriSync(
+      serverUrl.trim().replaceAll(RegExp(r'/$'), ''),
+      allowLocalSelfHosted: true,
+    );
     return base.replace(
       path: '${base.path}/rest/stream',
       queryParameters: {
@@ -108,27 +131,32 @@ class OpenSubsonicProvider implements MusicCatalogProvider {
     if (serverUrl.trim().isEmpty || query.trim().isEmpty) {
       return ProviderSearchResults(providerId: capabilities.providerId);
     }
-    final client = HttpClient();
+    final safeLimit = limit.clamp(1, 100);
     try {
-      final base = Uri.parse(serverUrl.trim().replaceAll(RegExp(r'/$'), ''));
+      final base = SoundBloomUrlSecurity.validateExternalUriSync(
+        serverUrl.trim().replaceAll(RegExp(r'/$'), ''),
+        allowLocalSelfHosted: true,
+      );
       final uri = base.replace(
         path: '${base.path}/rest/search3',
         queryParameters: {
           ...buildAuthQuery(),
           'query': query,
-          'songCount': '$limit',
+          'songCount': '$safeLimit',
         },
       );
-      final req = await client.getUrl(uri);
-      final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
+      final resp = await SoundBloomHttpHelper.fetchTextBounded(
+        uri.toString(),
+        allowLocalSelfHosted: true,
+        maxBytes: 2 * 1024 * 1024,
+      );
       if (resp.statusCode != 200) {
         return ProviderSearchResults(
           providerId: capabilities.providerId,
           error: 'OpenSubsonic HTTP ${resp.statusCode}',
         );
       }
-      final json = jsonDecode(body) as Map<String, dynamic>;
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
       final sub = json['subsonic-response'] as Map<String, dynamic>?;
       final search3 = sub?['searchResult3'] as Map<String, dynamic>?;
       final songs = (search3?['song'] as List<dynamic>?) ?? const <dynamic>[];
@@ -165,10 +193,8 @@ class OpenSubsonicProvider implements MusicCatalogProvider {
     } catch (e) {
       return ProviderSearchResults(
         providerId: capabilities.providerId,
-        error: e.toString(),
+        error: PrivacySafeLogger.redact(e.toString()),
       );
-    } finally {
-      client.close();
     }
   }
 
@@ -179,7 +205,7 @@ class OpenSubsonicProvider implements MusicCatalogProvider {
 }
 
 /// Authorized CC0 Internet Radio directory (Radio Browser) supporting global
-/// multi-language stations (Hindi, Punjabi, English, Korean, Japanese, lossless FLAC radio).
+/// multi-language stations with strict SSRF & stream URL validation.
 class RadioBrowserProvider implements MusicCatalogProvider {
   RadioBrowserProvider({this.apiBase = 'https://de1.api.radio-browser.info'});
 
@@ -198,59 +224,68 @@ class RadioBrowserProvider implements MusicCatalogProvider {
 
   @override
   Future<ProviderSearchResults> search(String query, {int limit = 25}) async {
-    final uri = Uri.parse(
-      '$apiBase/json/stations/search?name=${Uri.encodeQueryComponent(query)}&limit=$limit&hidebroken=true',
-    );
-    return _fetchStations(uri);
+    final safeLimit = limit.clamp(1, 100);
+    final url =
+        '$apiBase/json/stations/search?name=${Uri.encodeQueryComponent(query)}&limit=$safeLimit&hidebroken=true';
+    return _fetchStations(url);
   }
 
   @override
   Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 25}) async {
-    final uri = (languageOrTag != null && languageOrTag.isNotEmpty)
-        ? Uri.parse(
-            '$apiBase/json/stations/bylanguage/${Uri.encodeComponent(languageOrTag)}?limit=$limit&hidebroken=true',
-          )
-        : Uri.parse('$apiBase/json/stations/topvote/$limit');
-    final res = await _fetchStations(uri);
+    final safeLimit = limit.clamp(1, 100);
+    final url = (languageOrTag != null && languageOrTag.isNotEmpty)
+        ? '$apiBase/json/stations/bylanguage/${Uri.encodeComponent(languageOrTag)}?limit=$safeLimit&hidebroken=true'
+        : '$apiBase/json/stations/topvote/$safeLimit';
+    final res = await _fetchStations(url);
     return res.tracks;
   }
 
-  Future<ProviderSearchResults> _fetchStations(Uri uri) async {
-    final client = HttpClient();
+  Future<ProviderSearchResults> _fetchStations(String rawUrl) async {
     try {
-      final req = await client.getUrl(uri);
-      req.headers.set(HttpHeaders.userAgentHeader, 'SoundBloom/0.1');
-      final resp = await req.close();
+      final resp = await SoundBloomHttpHelper.fetchTextBounded(
+        rawUrl,
+        maxBytes: 2 * 1024 * 1024,
+      );
       if (resp.statusCode != 200) {
         return ProviderSearchResults(
           providerId: capabilities.providerId,
           error: 'Radio Browser HTTP ${resp.statusCode}',
         );
       }
-      final body = await resp.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body) as List<dynamic>;
-      final tracks = decoded.whereType<Map<String, dynamic>>().map((st) {
-        final codec = '${st['codec'] ?? 'MP3'}'.toUpperCase();
-        final lossless = codec.contains('FLAC');
-        return Track(
-          id: 'radio:${st['stationuuid']}',
-          providerId: capabilities.providerId,
-          title: '${st['name'] ?? 'Radio Station'}'.trim(),
-          artist: '${st['country'] ?? 'Live Broadcast'}',
-          album: '${st['tags'] ?? 'Internet Radio'}',
-          genre: st['language'] as String?,
-          duration: Duration.zero,
-          format: AudioFormat(
-            codec: codec.isEmpty ? 'STREAM' : codec,
-            isLossless: lossless,
-            bitrateKbps: (st['bitrate'] as num?)?.toInt(),
-          ),
-          sourceUri: st['url_resolved'] as String? ?? st['url'] as String?,
-          artworkUri: (st['favicon'] as String?)?.isNotEmpty == true
-              ? st['favicon'] as String
-              : null,
-        );
-      }).toList(growable: false);
+      final decoded = jsonDecode(resp.body) as List<dynamic>;
+      final tracks = decoded
+          .whereType<Map<String, dynamic>>()
+          .map((st) {
+            final safeStream = _validatedOptionalMediaUrl(
+              st['url_resolved'] as String? ?? st['url'] as String?,
+              allowHttpStream: true,
+            );
+            if (safeStream == null) return null;
+            final safeArtwork = _validatedOptionalMediaUrl(
+              st['favicon'] as String?,
+              allowHttpStream: false,
+            );
+            final codec = '${st['codec'] ?? 'MP3'}'.toUpperCase();
+            final lossless = codec.contains('FLAC');
+            return Track(
+              id: 'radio:${st['stationuuid']}',
+              providerId: capabilities.providerId,
+              title: '${st['name'] ?? 'Radio Station'}'.trim(),
+              artist: '${st['country'] ?? 'Live Broadcast'}',
+              album: '${st['tags'] ?? 'Internet Radio'}',
+              genre: st['language'] as String?,
+              duration: Duration.zero,
+              format: AudioFormat(
+                codec: codec.isEmpty ? 'STREAM' : codec,
+                isLossless: lossless,
+                bitrateKbps: (st['bitrate'] as num?)?.toInt(),
+              ),
+              sourceUri: safeStream,
+              artworkUri: safeArtwork,
+            );
+          })
+          .whereType<Track>()
+          .toList(growable: false);
 
       return ProviderSearchResults(
         providerId: capabilities.providerId,
@@ -259,15 +294,13 @@ class RadioBrowserProvider implements MusicCatalogProvider {
     } catch (e) {
       return ProviderSearchResults(
         providerId: capabilities.providerId,
-        error: e.toString(),
+        error: PrivacySafeLogger.redact(e.toString()),
       );
-    } finally {
-      client.close();
     }
   }
 }
 
-/// Authorized open independent music catalog via Audius REST API.
+/// Authorized open independent music catalog via Audius REST API (HTTPS & SSRF-protected).
 class AudiusCatalogProvider implements MusicCatalogProvider {
   AudiusCatalogProvider({
     this.discoveryNode = 'https://discoveryprovider.audius.co',
@@ -292,32 +325,34 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
 
   @override
   Future<ProviderSearchResults> search(String query, {int limit = 25}) async {
-    final uri = Uri.parse(
-      '$discoveryNode/v1/tracks/search?query=${Uri.encodeQueryComponent(query)}&app_name=$appName',
-    );
-    return _fetchTracks(uri, limit: limit);
+    final safeLimit = limit.clamp(1, 100);
+    final url =
+        '$discoveryNode/v1/tracks/search?query=${Uri.encodeQueryComponent(query)}&app_name=$appName';
+    return _fetchTracks(url, limit: safeLimit);
   }
 
   @override
   Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 25}) async {
-    final uri = Uri.parse('$discoveryNode/v1/tracks/trending?app_name=$appName');
-    final res = await _fetchTracks(uri, limit: limit);
+    final safeLimit = limit.clamp(1, 100);
+    final url = '$discoveryNode/v1/tracks/trending?app_name=$appName';
+    final res = await _fetchTracks(url, limit: safeLimit);
     return res.tracks;
   }
 
-  Future<ProviderSearchResults> _fetchTracks(Uri uri, {required int limit}) async {
-    final client = HttpClient();
+  Future<ProviderSearchResults> _fetchTracks(String rawUrl, {required int limit}) async {
     try {
-      final req = await client.getUrl(uri);
-      final resp = await req.close();
+      final base = SoundBloomUrlSecurity.validateExternalUriSync(discoveryNode);
+      final resp = await SoundBloomHttpHelper.fetchTextBounded(
+        rawUrl,
+        maxBytes: 2 * 1024 * 1024,
+      );
       if (resp.statusCode != 200) {
         return ProviderSearchResults(
           providerId: capabilities.providerId,
           error: 'Audius HTTP ${resp.statusCode}',
         );
       }
-      final body = await resp.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
       final list = (decoded['data'] as List<dynamic>?) ?? const <dynamic>[];
 
       final tracks = list
@@ -325,11 +360,15 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
           .where((item) => item['is_streamable'] != false)
           .take(limit)
           .map((item) {
-        final id = '${item['id']}';
+        final rawId = '${item['id']}'.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '');
         final user = item['user'] as Map<String, dynamic>?;
         final artwork = item['artwork'] as Map<String, dynamic>?;
+        final safeArt = _validatedOptionalMediaUrl(
+          artwork?['480x480'] as String?,
+          allowHttpStream: false,
+        );
         return Track(
-          id: 'audius:$id',
+          id: 'audius:$rawId',
           providerId: capabilities.providerId,
           title: '${item['title'] ?? 'Untitled'}',
           artist: '${user?['name'] ?? 'Independent Artist'}',
@@ -341,8 +380,8 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
             isLossless: false,
             bitrateKbps: 320,
           ),
-          sourceUri: '$discoveryNode/v1/tracks/$id/stream?app_name=$appName',
-          artworkUri: artwork?['480x480'] as String?,
+          sourceUri: '$base/v1/tracks/$rawId/stream?app_name=$appName',
+          artworkUri: safeArt,
         );
       }).toList(growable: false);
 
@@ -353,10 +392,8 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
     } catch (e) {
       return ProviderSearchResults(
         providerId: capabilities.providerId,
-        error: e.toString(),
+        error: PrivacySafeLogger.redact(e.toString()),
       );
-    } finally {
-      client.close();
     }
   }
 }

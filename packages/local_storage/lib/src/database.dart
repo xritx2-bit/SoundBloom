@@ -29,7 +29,7 @@ class SoundBloomDatabase {
   SoundBloomDatabase._(this._db);
 
   final Database _db;
-  static const int currentSchemaVersion = 1;
+  static const int currentSchemaVersion = 2;
 
   static SoundBloomDatabase openFile(String path) {
     ensureSqliteInitialized();
@@ -181,6 +181,27 @@ class SoundBloomDatabase {
         rethrow;
       }
     }
+
+    if (appliedVersion < 2) {
+      _db.execute('BEGIN;');
+      try {
+        _db.execute('''
+          CREATE TABLE IF NOT EXISTS encrypted_secrets (
+            key TEXT PRIMARY KEY,
+            cipher_payload TEXT NOT NULL,
+            updated_ms INTEGER NOT NULL
+          );
+        ''');
+        _db.execute(
+          'INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?);',
+          [2, DateTime.now().millisecondsSinceEpoch],
+        );
+        _db.execute('COMMIT;');
+      } catch (_) {
+        _db.execute('ROLLBACK;');
+        rethrow;
+      }
+    }
   }
 
   int get schemaVersion {
@@ -261,11 +282,19 @@ class SoundBloomDatabase {
   }
 
   List<Track> searchTracks(String query) {
-    final q = '%${query.trim()}%';
+    final escaped = query
+        .trim()
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+    final q = '%$escaped%';
     final rows = _db.select(
-      '''
+      r'''
       SELECT * FROM tracks
-      WHERE title LIKE ? OR artist LIKE ? OR album LIKE ? OR genre LIKE ?
+      WHERE title LIKE ? ESCAPE '\'
+         OR artist LIKE ? ESCAPE '\'
+         OR album LIKE ? ESCAPE '\'
+         OR genre LIKE ? ESCAPE '\'
       ORDER BY title COLLATE NOCASE;
       ''',
       [q, q, q, q],
@@ -537,6 +566,84 @@ class SoundBloomDatabase {
       artworkUri: r['artwork_uri'] as String?,
       isLiked: (r['is_liked'] as int) == 1,
     );
+  }
+
+  void setEncryptedSecret(String key, String cipherPayload) {
+    _db.execute(
+      '''
+      INSERT INTO encrypted_secrets (key, cipher_payload, updated_ms) VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET cipher_payload = excluded.cipher_payload, updated_ms = excluded.updated_ms;
+      ''',
+      [key, cipherPayload, DateTime.now().millisecondsSinceEpoch],
+    );
+  }
+
+  String? getEncryptedSecret(String key) {
+    final rows = _db.select(
+      'SELECT cipher_payload FROM encrypted_secrets WHERE key = ?;',
+      [key],
+    );
+    return rows.isEmpty ? null : rows.first['cipher_payload'] as String;
+  }
+
+  void deleteEncryptedSecret(String key) {
+    _db.execute('DELETE FROM encrypted_secrets WHERE key = ?;', [key]);
+  }
+
+  void clearEncryptedSecrets() {
+    _db.execute('DELETE FROM encrypted_secrets;');
+  }
+
+  /// Privacy helper: clears all local listening history.
+  void clearListeningHistory() {
+    _db.execute('DELETE FROM listening_history;');
+    _db.execute('UPDATE tracks SET play_count = 0;');
+  }
+
+  /// Privacy retention helper: deletes history older than [maxAge].
+  int purgeHistoryOlderThan(Duration maxAge) {
+    final cutoff = DateTime.now().millisecondsSinceEpoch - maxAge.inMilliseconds;
+    _db.execute('DELETE FROM listening_history WHERE played_at_ms < ?;', [cutoff]);
+    return _db.updatedRows;
+  }
+
+  /// Exports local playlists, liked tracks, settings, and history as privacy-safe JSON
+  /// (explicitly excluding encrypted credential blobs).
+  String exportPersonalDataJson() {
+    return const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+      'exportedAtMs': DateTime.now().millisecondsSinceEpoch,
+      'playlists': getPlaylists()
+          .map((p) => {'id': p.id, 'name': p.name, 'trackIds': p.trackIds})
+          .toList(),
+      'likedTrackIds': getAllTracks().where((t) => t.isLiked).map((t) => t.id).toList(),
+      'recentHistoryCount': getRecentHistory(limit: 1000).length,
+      'watchedFolders': getWatchedFolders(),
+    });
+  }
+
+  /// Deletes all personal library, playlist, history, session, theme, and secret rows locally.
+  void deleteAllUserData() {
+    _db.execute('BEGIN;');
+    try {
+      for (final table in const [
+        'playlist_tracks',
+        'playlists',
+        'listening_history',
+        'playback_session',
+        'device_audio_profiles',
+        'themes',
+        'app_settings',
+        'encrypted_secrets',
+        'watched_folders',
+        'tracks',
+      ]) {
+        _db.execute('DELETE FROM $table;');
+      }
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
   }
 
   void close() => _db.dispose();
