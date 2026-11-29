@@ -1,4 +1,15 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:app_core/app_core.dart';
+import 'package:audio_engine/audio_engine.dart';
+import 'package:audio_output/audio_output.dart';
 import 'package:flutter/material.dart';
+import 'package:local_storage/local_storage.dart';
+import 'package:music_library/music_library.dart';
+import 'package:path/path.dart' as p;
+import 'package:playback_clock/playback_clock.dart';
+import 'package:playback_state/playback_state.dart';
 
 enum NavDestination {
   home('Home'),
@@ -28,12 +39,46 @@ enum RightPanelTab {
 
 enum PlaybackRepeatMode { off, queue, track }
 
-/// Manages UI navigation, panel visibility, appearance settings, and transport UI state.
+/// Coordinates desktop UI shell state with real SQLite storage, background
+/// music library scanning, authoritative playback clock, and WASAPI engine.
 class SoundBloomShellController extends ChangeNotifier {
+  SoundBloomShellController({bool inMemoryStorage = false}) {
+    _database = inMemoryStorage
+        ? SoundBloomDatabase.openInMemory()
+        : SoundBloomDatabase.openFile(_defaultDatabasePath());
+    _clock = AuthoritativePlaybackClock();
+    _queueManager = PlaybackQueueManager(clock: _clock, storage: _database);
+    _audioEngine = AudioEngineController(
+      clock: _clock,
+      queueManager: _queueManager,
+      storage: _database,
+    );
+    _scanner = LocalLibraryScanner(
+      database: _database,
+      artworkCacheDir: inMemoryStorage ? null : _defaultArtworkCacheDir(),
+    );
+
+    _tracks = _database.getAllTracks();
+    final byId = {for (final t in _tracks) t.id: t};
+    _queueManager.restoreSession(byId);
+    _devices = _audioEngine.listOutputDevices();
+
+    _clockSub = _clock.stream.listen((_) => notifyListeners());
+    _queueSub = _queueManager.changes.listen((_) => notifyListeners());
+  }
+
+  late final SoundBloomDatabase _database;
+  late final AuthoritativePlaybackClock _clock;
+  late final PlaybackQueueManager _queueManager;
+  late final AudioEngineController _audioEngine;
+  late final LocalLibraryScanner _scanner;
+  StreamSubscription<PlaybackClockSnapshot>? _clockSub;
+  StreamSubscription<void>? _queueSub;
+
   NavDestination _destination = NavDestination.home;
   bool _sidebarCollapsed = false;
   bool _rightPanelVisible = true;
-  double _rightPanelWidth = 320;
+  double _rightPanelWidth = 340;
   RightPanelTab _rightTab = RightPanelTab.nowPlaying;
   bool _isFullscreen = false;
 
@@ -41,12 +86,25 @@ class SoundBloomShellController extends ChangeNotifier {
   bool _lowPowerMode = false;
   bool _reducedMotion = false;
 
-  bool _isPlaying = false;
-  bool _shuffle = false;
-  PlaybackRepeatMode _repeat = PlaybackRepeatMode.off;
-  double _volume = 0.75;
-  bool _muted = false;
   String _searchQuery = '';
+  bool _isScanning = false;
+  String? _statusMessage;
+  List<Track> _tracks = const <Track>[];
+  List<AudioOutputDevice> _devices = const <AudioOutputDevice>[];
+
+  static String _defaultDatabasePath() {
+    final appData =
+        Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+    final dir = Directory(p.join(appData, 'SoundBloom'));
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return p.join(dir.path, 'soundbloom.db');
+  }
+
+  static String _defaultArtworkCacheDir() {
+    final appData =
+        Platform.environment['LOCALAPPDATA'] ?? Directory.current.path;
+    return p.join(appData, 'SoundBloom', 'artwork_cache');
+  }
 
   NavDestination get destination => _destination;
   bool get sidebarCollapsed => _sidebarCollapsed;
@@ -59,12 +117,41 @@ class SoundBloomShellController extends ChangeNotifier {
   bool get lowPowerMode => _lowPowerMode;
   bool get reducedMotion => _reducedMotion;
 
-  bool get isPlaying => _isPlaying;
-  bool get shuffle => _shuffle;
-  PlaybackRepeatMode get repeat => _repeat;
-  double get volume => _muted ? 0.0 : _volume;
-  bool get muted => _muted;
   String get searchQuery => _searchQuery;
+  bool get isScanning => _isScanning;
+  String? get statusMessage => _statusMessage ?? _audioEngine.lastError;
+  List<Track> get tracks => _tracks;
+  List<Track> get likedTracks =>
+      _tracks.where((t) => t.isLiked).toList(growable: false);
+  List<StoredPlaylist> get playlists => _database.getPlaylists();
+  List<String> get watchedFolders => _database.getWatchedFolders();
+  List<AudioOutputDevice> get outputDevices => _devices;
+  bool get isNativeAudioLoaded => _audioEngine.isNativeLibraryLoaded;
+
+  Track? get currentTrack => _queueManager.currentTrack;
+  List<Track> get queue => _queueManager.queue;
+  int get queueIndex => _queueManager.currentIndex;
+  Duration get position => _clock.currentPosition;
+  Duration get duration => _clock.duration;
+  double get progress => _clock.snapshot.progress;
+  bool get isPlaying => _clock.isPlaying;
+  bool get shuffle => _queueManager.shuffle;
+  PlaybackRepeatMode get repeat => switch (_queueManager.repeatMode) {
+        QueueRepeatMode.off => PlaybackRepeatMode.off,
+        QueueRepeatMode.queue => PlaybackRepeatMode.queue,
+        QueueRepeatMode.track => PlaybackRepeatMode.track,
+      };
+  double get volume => _queueManager.volume;
+  bool get muted => _queueManager.volume <= 0.001;
+  bool get exclusiveRequested => _audioEngine.exclusiveRequested;
+  bool get bitPerfectRequested => _audioEngine.bitPerfectRequested;
+  String? get selectedDeviceId => _audioEngine.selectedDeviceId;
+  SignalPath? get currentSignalPath => _audioEngine.readCurrentSignalPath();
+
+  List<Track> get filteredTracks {
+    if (_searchQuery.trim().isEmpty) return _tracks;
+    return _database.searchTracks(_searchQuery);
+  }
 
   void selectDestination(NavDestination value) {
     if (_destination == value) return;
@@ -129,44 +216,141 @@ class SoundBloomShellController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void togglePlayPause() {
-    _isPlaying = !_isPlaying;
+  Future<void> scanFolder(String folderPath) async {
+    final trimmed = folderPath.trim();
+    if (trimmed.isEmpty) return;
+    _isScanning = true;
+    _statusMessage = 'Scanning $trimmed...';
     notifyListeners();
+    try {
+      final result = await _scanner.scanFolders([trimmed]);
+      _tracks = _database.getAllTracks();
+      _statusMessage =
+          'Imported ${result.scannedFiles} audio files (${result.removedMissingCount} missing removed).';
+    } finally {
+      _isScanning = false;
+      notifyListeners();
+    }
   }
 
-  void toggleShuffle() {
-    _shuffle = !_shuffle;
-    notifyListeners();
-  }
-
-  void cycleRepeat() {
-    _repeat = switch (_repeat) {
-      PlaybackRepeatMode.off => PlaybackRepeatMode.queue,
-      PlaybackRepeatMode.queue => PlaybackRepeatMode.track,
-      PlaybackRepeatMode.track => PlaybackRepeatMode.off,
-    };
-    notifyListeners();
-  }
-
-  void setVolume(double value) {
-    _volume = value.clamp(0.0, 1.0);
-    if (_volume > 0 && _muted) {
-      _muted = false;
+  Future<void> playFromList(List<Track> list, int index) async {
+    _queueManager.setQueue(list, startIndex: index, playImmediately: true);
+    final track = _queueManager.currentTrack;
+    if (track != null) {
+      await _audioEngine.playTrack(track);
     }
     notifyListeners();
   }
 
-  void adjustVolume(double delta) {
-    setVolume((_muted ? 0.0 : _volume) + delta);
+  Future<void> togglePlayPause() async {
+    final track = _queueManager.currentTrack;
+    if (track == null) return;
+    if (_clock.isPlaying) {
+      _audioEngine.pause();
+    } else {
+      if (_audioEngine.isNativeLibraryLoaded) {
+        _audioEngine.resume();
+      } else {
+        await _audioEngine.playTrack(track);
+      }
+    }
+    notifyListeners();
   }
 
+  Future<void> nextTrack() async {
+    final next = _queueManager.next();
+    if (next != null) {
+      await _audioEngine.playTrack(next);
+    }
+    notifyListeners();
+  }
+
+  Future<void> previousTrack() async {
+    final prev = _queueManager.previous();
+    if (prev != null) {
+      await _audioEngine.playTrack(prev);
+    }
+    notifyListeners();
+  }
+
+  void seek(Duration target) {
+    _audioEngine.seek(target);
+    notifyListeners();
+  }
+
+  void toggleShuffle() {
+    _queueManager.toggleShuffle();
+    notifyListeners();
+  }
+
+  void cycleRepeat() {
+    _queueManager.cycleRepeat();
+    notifyListeners();
+  }
+
+  void setVolume(double value) {
+    _audioEngine.setVolume(value);
+    notifyListeners();
+  }
+
+  void adjustVolume(double delta) {
+    setVolume(_queueManager.volume + delta);
+  }
+
+  double _preMuteVolume = 0.75;
   void toggleMute() {
-    _muted = !_muted;
+    if (_queueManager.volume > 0.001) {
+      _preMuteVolume = _queueManager.volume;
+      setVolume(0.0);
+    } else {
+      setVolume(_preMuteVolume);
+    }
+  }
+
+  void toggleLike(Track track) {
+    _database.setTrackLiked(track.id, !track.isLiked);
+    _tracks = _database.getAllTracks();
+    notifyListeners();
+  }
+
+  void addToQueue(Track track) {
+    _queueManager.addToQueue(track);
+    notifyListeners();
+  }
+
+  void playNext(Track track) {
+    _queueManager.playNext(track);
+    notifyListeners();
+  }
+
+  void refreshOutputDevices() {
+    _devices = _audioEngine.listOutputDevices();
+    notifyListeners();
+  }
+
+  void selectOutputDevice(String? deviceId) {
+    _audioEngine.selectOutputDevice(deviceId);
+    notifyListeners();
+  }
+
+  void setOutputMode({required bool exclusive, required bool bitPerfect}) {
+    _audioEngine.setOutputMode(exclusive: exclusive, bitPerfect: bitPerfect);
     notifyListeners();
   }
 
   void updateSearchQuery(String query) {
     _searchQuery = query;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _clockSub?.cancel();
+    _queueSub?.cancel();
+    _audioEngine.dispose();
+    _queueManager.dispose();
+    _clock.dispose();
+    _database.close();
+    super.dispose();
   }
 }

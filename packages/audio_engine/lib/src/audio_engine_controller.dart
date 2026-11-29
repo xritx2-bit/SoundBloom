@@ -1,0 +1,357 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:typed_data';
+
+import 'package:app_core/app_core.dart';
+import 'package:audio_output/audio_output.dart';
+import 'package:dsp_engine/dsp_engine.dart';
+import 'package:ffi/ffi.dart';
+import 'package:local_storage/local_storage.dart';
+import 'package:playback_clock/playback_clock.dart';
+import 'package:playback_state/playback_state.dart';
+
+import 'native_bindings.dart';
+
+/// Coordinates native C++20 WASAPI playback, DSP configuration, output device selection,
+/// queue progression, and honest signal-path reporting.
+class AudioEngineController {
+  AudioEngineController({
+    required this.clock,
+    required this.queueManager,
+    this.storage,
+    NativeAudioLibrary? nativeLibrary,
+  }) : _native = nativeLibrary ?? NativeAudioLibrary.tryLoad() {
+    if (_native != null) {
+      _handle = _native.create();
+      _telemetryTimer = Timer.periodic(
+        const Duration(milliseconds: 50),
+        (_) => _pollNativeTelemetry(),
+      );
+    }
+  }
+
+  final AuthoritativePlaybackClock clock;
+  final PlaybackQueueManager queueManager;
+  final SoundBloomDatabase? storage;
+  final NativeAudioLibrary? _native;
+
+  Pointer<SbEngine>? _handle;
+  Timer? _telemetryTimer;
+
+  bool _exclusiveRequested = false;
+  bool _bitPerfectRequested = false;
+  String? _selectedDeviceId;
+  DspChainConfig _dspConfig = const DspChainConfig();
+  String? _lastError;
+
+  bool get isNativeLibraryLoaded => _native != null && _handle != null;
+  bool get exclusiveRequested => _exclusiveRequested;
+  bool get bitPerfectRequested => _bitPerfectRequested;
+  String? get selectedDeviceId => _selectedDeviceId;
+  DspChainConfig get dspConfig => _dspConfig;
+  String? get lastError => _lastError;
+
+  List<AudioOutputDevice> listOutputDevices() {
+    final lib = _native;
+    final h = _handle;
+    if (lib == null || h == null) return const <AudioOutputDevice>[];
+
+    const maxCount = 32;
+    final ptr = calloc<SbDeviceInfo>(maxCount);
+    try {
+      final count = lib.enumerateDevices(h, ptr, maxCount);
+      final devices = <AudioOutputDevice>[];
+      for (int i = 0; i < count; i++) {
+        final item = (ptr + i).ref;
+        final transport = switch (item.transportType) {
+          1 => AudioDeviceTransport.usbDac,
+          2 => AudioDeviceTransport.bluetooth,
+          3 => AudioDeviceTransport.hdmiOrDisplayPort,
+          0 => AudioDeviceTransport.builtIn,
+          _ => AudioDeviceTransport.virtualOrOther,
+        };
+        devices.add(
+          AudioOutputDevice(
+            id: NativeAudioLibrary.readCString(item.id, 256),
+            name: NativeAudioLibrary.readCString(item.name, 256),
+            transport: transport,
+            isDefault: item.isDefault != 0,
+            supportsExclusiveMode: item.supportsExclusive != 0,
+          ),
+        );
+      }
+      return devices;
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  void selectOutputDevice(String? deviceId) {
+    _selectedDeviceId = deviceId;
+    final lib = _native;
+    final h = _handle;
+    if (lib != null && h != null) {
+      final cstr = (deviceId ?? '').toNativeUtf8();
+      try {
+        lib.setOutputDevice(h, cstr);
+      } finally {
+        calloc.free(cstr);
+      }
+    }
+    if (deviceId != null) {
+      final saved = storage?.getDevicePreference(deviceId);
+      if (saved != null) {
+        setOutputMode(
+          exclusive: saved.wasapiExclusive,
+          bitPerfect: saved.bitPerfectRequested,
+        );
+      }
+    }
+  }
+
+  void setOutputMode({required bool exclusive, required bool bitPerfect}) {
+    _exclusiveRequested = exclusive;
+    _bitPerfectRequested = bitPerfect;
+    final lib = _native;
+    final h = _handle;
+    if (lib != null && h != null) {
+      lib.setOutputMode(h, exclusive ? 1 : 0, bitPerfect ? 1 : 0);
+    }
+    _persistDevicePreference();
+  }
+
+  void updateDspConfig(DspChainConfig config) {
+    _dspConfig = config;
+    final lib = _native;
+    final h = _handle;
+    if (lib != null && h != null) {
+      final ptr = calloc<SbDspSettings>();
+      try {
+        ptr.ref.bypass = (config.bypass || _bitPerfectRequested) ? 1 : 0;
+        ptr.ref.preampDb = config.preampDb;
+        ptr.ref.balance = config.balance;
+        ptr.ref.crossfeedEnabled = config.crossfeedEnabled ? 1 : 0;
+        ptr.ref.limiterEnabled = config.limiterEnabled ? 1 : 0;
+        final count = config.bands.length.clamp(0, 32);
+        ptr.ref.bandCount = count;
+        for (int i = 0; i < count; i++) {
+          final b = config.bands[i];
+          ptr.ref.bands[i].frequencyHz = b.frequencyHz;
+          ptr.ref.bands[i].gainDb = b.gainDb;
+          ptr.ref.bands[i].q = b.q;
+          ptr.ref.bands[i].filterType = b.type.index;
+          ptr.ref.bands[i].enabled = b.enabled ? 1 : 0;
+        }
+        lib.setDspSettings(h, ptr);
+      } finally {
+        calloc.free(ptr);
+      }
+    }
+    _persistDevicePreference();
+  }
+
+  Future<bool> playTrack(Track track) async {
+    final uri = track.sourceUri;
+    if (uri == null || uri.isEmpty) {
+      _lastError = 'Track has no playable source URI.';
+      return false;
+    }
+
+    final lib = _native;
+    final h = _handle;
+    if (lib == null || h == null) {
+      _lastError =
+          'Native audio engine (soundbloom_audio.dll) is not loaded on this build.';
+      return false;
+    }
+
+    final cPath = uri.toNativeUtf8();
+    try {
+      final rc = lib.openFile(h, cPath);
+      if (rc != 0) {
+        _lastError = 'Native engine failed to open $uri';
+        return false;
+      }
+    } finally {
+      calloc.free(cPath);
+    }
+
+    // Queue gapless next track if available
+    final nextIdx = queueManager.currentIndex + 1;
+    if (nextIdx >= 0 && nextIdx < queueManager.queue.length) {
+      final nextUri = queueManager.queue[nextIdx].sourceUri;
+      if (nextUri != null && nextUri.isNotEmpty) {
+        final nextC = nextUri.toNativeUtf8();
+        try {
+          lib.queueNextFile(h, nextC);
+        } finally {
+          calloc.free(nextC);
+        }
+      }
+    }
+
+    lib.setVolume(h, queueManager.volume);
+    final playRc = lib.play(h);
+    if (playRc == 0) {
+      clock.onTrackTransition(duration: track.duration, playing: true);
+      storage?.recordListeningHistory(track.id, 0);
+      _lastError = null;
+      return true;
+    }
+    return false;
+  }
+
+  void pause() {
+    _native?.pause(_handle!);
+    clock.setPlaying(false);
+  }
+
+  void resume() {
+    if (_native != null && _handle != null) {
+      _native.play(_handle!);
+      clock.setPlaying(true);
+    }
+  }
+
+  void seek(Duration position) {
+    if (_native != null && _handle != null) {
+      _native.seekMs(_handle!, position.inMilliseconds);
+    }
+    clock.seek(position);
+  }
+
+  void setVolume(double volume) {
+    queueManager.setVolume(volume);
+    if (_native != null && _handle != null) {
+      _native.setVolume(_handle!, queueManager.volume);
+    }
+  }
+
+  /// Reads read-only PCM stereo frames for FFT/visualizers without altering playback.
+  Float32List readPcmAnalysisTap({int frames = 512}) {
+    final lib = _native;
+    final h = _handle;
+    if (lib == null || h == null || frames <= 0) {
+      return Float32List(0);
+    }
+    final ptr = calloc<Float>(frames * 2);
+    try {
+      final read = lib.readPcmTap(h, ptr, frames);
+      return Float32List.fromList(ptr.asTypedList(read * 2));
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  /// Queries live signal path directly from the native WASAPI engine.
+  SignalPath? readCurrentSignalPath() {
+    final track = queueManager.currentTrack;
+    final lib = _native;
+    final h = _handle;
+    if (track == null || lib == null || h == null) return null;
+
+    final ptr = calloc<SbSignalPathReport>();
+    try {
+      lib.getSignalPath(h, ptr);
+      final r = ptr.ref;
+      final activeMode = r.activeMode == 1
+          ? OutputMode.wasapiExclusive
+          : OutputMode.wasapiShared;
+      final dspBypassed = r.dspBypassed != 0;
+      final resamplingActive = r.resamplingActive != 0;
+      final outSr = r.outputSampleRateHz > 0 ? r.outputSampleRateHz : null;
+      final outBits = r.outputBitDepth > 0 ? r.outputBitDepth : null;
+      final hwConfirmed = r.hardwareConfirmedExclusive != 0;
+
+      final status = BitPerfectVerifier.evaluate(
+        sourceFormat: track.format,
+        activeMode: activeMode,
+        bitPerfectRequested: _bitPerfectRequested,
+        dspBypassed: dspBypassed,
+        resamplingActive: resamplingActive,
+        outputSampleRateHz: outSr,
+        outputBitDepth: outBits,
+        hardwareConfirmedExclusive: hwConfirmed,
+      );
+
+      return SignalPath(
+        sourceFormat: track.format,
+        decoderOutputDescription: '64-bit / Native PCM',
+        dspBypassed: dspBypassed,
+        activeDspStages: dspBypassed
+            ? const <String>[]
+            : <String>[
+                if (_dspConfig.preampDb.abs() > 0.05)
+                  'Preamp ${_dspConfig.preampDb.toStringAsFixed(1)} dB',
+                if (_dspConfig.bands.any((b) => b.enabled && b.gainDb.abs() > 0.05))
+                  'Parametric EQ',
+                if (_dspConfig.crossfeedEnabled) 'Crossfeed',
+                if (_dspConfig.limiterEnabled) 'Limiter',
+              ],
+        resamplingActive: resamplingActive,
+        resamplerDescription:
+            resamplingActive && outSr != null ? 'WASAPI Mixer ($outSr Hz)' : null,
+        outputDeviceName: NativeAudioLibrary.readCString(r.outputDeviceName, 256),
+        outputMode: activeMode,
+        outputSampleRateHz: outSr,
+        outputBitDepth: outBits,
+        bitPerfectStatus: status,
+      );
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  void _pollNativeTelemetry() {
+    final lib = _native;
+    final h = _handle;
+    if (lib == null || h == null) return;
+    final ptr = calloc<SbEngineTelemetry>();
+    try {
+      lib.getTelemetry(h, ptr);
+      final t = ptr.ref;
+      if (t.sampleRateHz > 0) {
+        clock.syncFromAudioThread(
+          framesConsumed: t.framesConsumed,
+          sampleRateHz: t.sampleRateHz,
+          outputLatency: Duration(
+            microseconds: (t.outputLatencyMs * 1000).round(),
+          ),
+          isPlaying: t.state == 1,
+          isBuffering: t.state == 3,
+        );
+      }
+      final err = NativeAudioLibrary.readCString(t.lastError, 256);
+      if (err.isNotEmpty) _lastError = err;
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  void _persistDevicePreference() {
+    final id = _selectedDeviceId;
+    if (id == null || storage == null) return;
+    storage!.saveDevicePreference(
+      DeviceAudioPreference(
+        deviceId: id,
+        deviceName: id,
+        wasapiExclusive: _exclusiveRequested,
+        bitPerfectRequested: _bitPerfectRequested,
+        preampDb: _dspConfig.preampDb,
+        balance: _dspConfig.balance,
+        crossfeedEnabled: _dspConfig.crossfeedEnabled,
+        dspBypassed: _dspConfig.bypass,
+      ),
+    );
+  }
+
+  void dispose() {
+    _telemetryTimer?.cancel();
+    final lib = _native;
+    final h = _handle;
+    if (lib != null && h != null) {
+      lib.destroy(h);
+      _handle = null;
+    }
+  }
+}

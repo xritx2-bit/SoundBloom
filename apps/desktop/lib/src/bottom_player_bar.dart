@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 
@@ -12,10 +14,20 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
 
   final SoundBloomShellController controller;
 
+  static String _formatDuration(Duration d) {
+    final totalSecs = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final mins = totalSecs ~/ 60;
+    final secs = (totalSecs % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    final track = controller.currentTrack;
+    final hasTrack = track != null;
+    final artUri = track?.artworkUri;
 
     return LiquidGlassSurface(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -30,6 +42,7 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 Container(
                   width: 44,
                   height: 44,
+                  clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(10),
                     gradient: LinearGradient(
@@ -40,9 +53,9 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                     ),
                     border: Border.all(color: tokens.borderColor),
                   ),
-                  child: const Center(
-                    child: SoundBloomBrandMark(size: 24),
-                  ),
+                  child: (artUri != null && File(artUri).existsSync())
+                      ? Image.file(File(artUri), fit: BoxFit.cover)
+                      : const Center(child: SoundBloomBrandMark(size: 24)),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -51,13 +64,18 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'No Track Loaded',
+                        track?.title ?? 'No Track Loaded',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(fontSize: 13.5),
+                        style:
+                            theme.textTheme.titleMedium?.copyWith(fontSize: 13.5),
                       ),
                       Text(
-                        'Audio engine pending Phase 4',
+                        track != null
+                            ? '${track.artist} • ${track.format.formattedSummary}'
+                            : (controller.isNativeAudioLoaded
+                                ? 'Select a track from Library'
+                                : 'Native audio DLL pending VS build'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,
@@ -90,17 +108,18 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                     ),
                     IconButton(
                       tooltip: 'Previous',
-                      onPressed: null,
+                      onPressed: hasTrack ? controller.previousTrack : null,
                       icon: TechnicalIcon(
                         TechnicalIconName.prev,
                         size: 18,
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.35),
+                        color: theme.colorScheme.onSurface
+                            .withValues(alpha: hasTrack ? 0.85 : 0.35),
                       ),
                     ),
                     const SizedBox(width: 6),
                     InkWell(
                       borderRadius: BorderRadius.circular(999),
-                      onTap: controller.togglePlayPause,
+                      onTap: hasTrack ? controller.togglePlayPause : null,
                       child: Container(
                         width: 40,
                         height: 40,
@@ -125,11 +144,12 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                     const SizedBox(width: 6),
                     IconButton(
                       tooltip: 'Next',
-                      onPressed: null,
+                      onPressed: hasTrack ? controller.nextTrack : null,
                       icon: TechnicalIcon(
                         TechnicalIconName.next,
                         size: 18,
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.35),
+                        color: theme.colorScheme.onSurface
+                            .withValues(alpha: hasTrack ? 0.85 : 0.35),
                       ),
                     ),
                     IconButton(
@@ -149,7 +169,10 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 Row(
                   children: [
-                    Text('0:00', style: theme.textTheme.bodySmall),
+                    Text(
+                      _formatDuration(controller.position),
+                      style: theme.textTheme.bodySmall,
+                    ),
                     Expanded(
                       child: SliderTheme(
                         data: SliderTheme.of(context).copyWith(
@@ -158,13 +181,23 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                             enabledThumbRadius: 5,
                           ),
                         ),
-                        child: const Slider(
-                          value: 0,
-                          onChanged: null,
+                        child: Slider(
+                          value: controller.progress,
+                          onChanged: hasTrack && controller.duration.inMilliseconds > 0
+                              ? (val) {
+                                  final ms =
+                                      (controller.duration.inMilliseconds * val)
+                                          .round();
+                                  controller.seek(Duration(milliseconds: ms));
+                                }
+                              : null,
                         ),
                       ),
                     ),
-                    Text('0:00', style: theme.textTheme.bodySmall),
+                    Text(
+                      _formatDuration(controller.duration),
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ],
                 ),
               ],
@@ -173,12 +206,28 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
 
           // Right: Utility Toggles & Volume
           SizedBox(
-            width: 300,
+            width: 340,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 IconButton(
+                  tooltip: 'Audio Output & DAC Settings',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                  onPressed: () =>
+                      controller.selectDestination(NavDestination.settings),
+                  icon: TechnicalIcon(
+                    TechnicalIconName.dac,
+                    size: 18,
+                    color: controller.exclusiveRequested
+                        ? tokens.iceBlueAccent
+                        : null,
+                  ),
+                ),
+                IconButton(
                   tooltip: 'Queue (Ctrl+Q)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: () => controller.toggleRightPanel(RightPanelTab.queue),
                   icon: TechnicalIcon(
                     TechnicalIconName.queue,
@@ -191,6 +240,8 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Lyrics (Ctrl+L)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: () =>
                       controller.toggleRightPanel(RightPanelTab.lyrics),
                   icon: TechnicalIcon(
@@ -204,6 +255,8 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: controller.muted ? 'Unmute' : 'Mute',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: controller.toggleMute,
                   icon: TechnicalIcon(
                     controller.muted || controller.volume == 0
@@ -228,6 +281,8 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Fullscreen (F11)',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(width: 36, height: 36),
                   onPressed: controller.toggleFullscreen,
                   icon: TechnicalIcon(
                     controller.isFullscreen

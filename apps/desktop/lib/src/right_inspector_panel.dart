@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 
@@ -70,18 +72,16 @@ class SoundBloomRightPanel extends StatelessWidget {
                 const SizedBox(height: 16),
                 Expanded(
                   child: switch (controller.rightTab) {
-                    RightPanelTab.nowPlaying => _NowPlayingPanel(tokens: tokens),
-                    RightPanelTab.queue => const _EmptyInspectorState(
-                        icon: TechnicalIconName.queue,
-                        title: 'Playback Queue Empty',
-                        subtitle:
-                            'Tracks queued from your local library or authorized providers will appear here.',
+                    RightPanelTab.nowPlaying => _NowPlayingPanel(
+                        controller: controller,
+                        tokens: tokens,
                       ),
+                    RightPanelTab.queue => _QueuePanel(controller: controller),
                     RightPanelTab.lyrics => const _EmptyInspectorState(
                         icon: TechnicalIconName.lyrics,
                         title: 'No Synchronized Lyrics',
                         subtitle:
-                            'LRC, Enhanced LRC, and TTML lyrics sync here when a track is playing.',
+                            'LRC, Enhanced LRC, and TTML lyrics sync here in Phase 7.',
                       ),
                   },
                 ),
@@ -95,17 +95,27 @@ class SoundBloomRightPanel extends StatelessWidget {
 }
 
 class _NowPlayingPanel extends StatelessWidget {
-  const _NowPlayingPanel({required this.tokens});
+  const _NowPlayingPanel({
+    required this.controller,
+    required this.tokens,
+  });
+
+  final SoundBloomShellController controller;
   final SoundBloomGlassTokens tokens;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final track = controller.currentTrack;
+    final signalPath = controller.currentSignalPath;
+    final artUri = track?.artworkUri;
+
     return ListView(
       children: [
         AspectRatio(
           aspectRatio: 1,
           child: Container(
+            clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
               gradient: LinearGradient(
@@ -118,16 +128,21 @@ class _NowPlayingPanel extends StatelessWidget {
               ),
               border: Border.all(color: tokens.borderColor),
             ),
-            child: const Center(
-              child: SoundBloomBrandMark(size: 72),
-            ),
+            child: (artUri != null && File(artUri).existsSync())
+                ? Image.file(File(artUri), fit: BoxFit.cover)
+                : const Center(child: SoundBloomBrandMark(size: 72)),
           ),
         ),
         const SizedBox(height: 14),
-        Text('Ready to Listen', style: theme.textTheme.titleLarge),
+        Text(
+          track?.title ?? 'Ready to Listen',
+          style: theme.textTheme.titleLarge,
+        ),
         const SizedBox(height: 4),
         Text(
-          'SoundBloom Desktop Shell (Phase 3)',
+          track != null
+              ? '${track.artist} — ${track.album}'
+              : 'Import local music in Library to begin playback',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 16),
@@ -156,16 +171,73 @@ class _NowPlayingPanel extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              Text(
-                'Source: None\n'
-                'Output Mode: WASAPI (Phase 5)\n'
-                'Bit-Perfect Status: Inactive (no active stream)',
-                style: theme.textTheme.bodySmall,
-              ),
+              if (signalPath != null)
+                Text(
+                  'Source: ${signalPath.sourceFormat.formattedSummary} '
+                  '(${signalPath.sourceFormat.isLossless ? "Lossless" : "Lossy"})\n'
+                  'Decoder: ${signalPath.decoderOutputDescription}\n'
+                  'DSP: ${signalPath.dspBypassed ? "Bypassed" : signalPath.activeDspStages.join(", ")}\n'
+                  'Resampler: ${signalPath.resamplingActive ? (signalPath.resamplerDescription ?? "Active") : "Native Rate"}\n'
+                  'Output: ${signalPath.modeLabel} -> ${signalPath.outputDeviceName}\n'
+                  'Status: ${signalPath.statusLabel}',
+                  style: theme.textTheme.bodySmall,
+                )
+              else
+                Text(
+                  controller.isNativeAudioLoaded
+                      ? 'Engine ready (WASAPI loaded).\nSelect a track to inspect live signal path.'
+                      : 'Native soundbloom_audio.dll is not compiled yet.\n'
+                          'Install Visual Studio 2022 Build Tools and run flutter build windows.',
+                  style: theme.textTheme.bodySmall,
+                ),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+class _QueuePanel extends StatelessWidget {
+  const _QueuePanel({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final queue = controller.queue;
+    if (queue.isEmpty) {
+      return const _EmptyInspectorState(
+        icon: TechnicalIconName.queue,
+        title: 'Playback Queue Empty',
+        subtitle:
+            'Play a track or use Add to Queue from your local music library.',
+      );
+    }
+
+    final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    return ListView.builder(
+      itemCount: queue.length,
+      itemBuilder: (context, index) {
+        final track = queue[index];
+        final isActive = index == controller.queueIndex;
+        return ListTile(
+          dense: true,
+          selected: isActive,
+          selectedColor: tokens.iceBlueAccent,
+          title: Text(
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            '${track.artist} • ${track.format.formattedSummary}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => controller.playFromList(queue, index),
+        );
+      },
     );
   }
 }

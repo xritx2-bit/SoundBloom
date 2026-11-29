@@ -1,0 +1,18 @@
+name: playback_state
+description: Queue, shuffle, repeat, volume, history, and session persistence manager for SoundBloom.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  app_core:
+    path: ../../packages/app_core
+  local_storage:
+    path: ../../packages/local_storage
+  playback_clock:
+    path: ../../packages/playback_clock
+
+dev_dependencies:
+  test: ^1.25.0

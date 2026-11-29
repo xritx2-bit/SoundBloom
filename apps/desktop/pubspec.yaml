@@ -11,8 +11,23 @@ dependencies:
     sdk: flutter
   app_core:
     path: ../../packages/app_core
+  audio_engine:
+    path: ../../packages/audio_engine
+  audio_output:
+    path: ../../packages/audio_output
   design_system:
     path: ../../packages/design_system
+  dsp_engine:
+    path: ../../packages/dsp_engine
+  local_storage:
+    path: ../../packages/local_storage
+  music_library:
+    path: ../../packages/music_library
+  path: ^1.9.0
+  playback_clock:
+    path: ../../packages/playback_clock
+  playback_state:
+    path: ../../packages/playback_state
 
 dev_dependencies:
   flutter_test:

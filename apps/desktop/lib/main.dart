@@ -10,14 +10,20 @@ void main() {
 
 /// Root SoundBloom desktop application.
 class SoundBloomApp extends StatefulWidget {
-  const SoundBloomApp({super.key});
+  const SoundBloomApp({
+    super.key,
+    this.inMemoryStorage = false,
+  });
+
+  final bool inMemoryStorage;
 
   @override
   State<SoundBloomApp> createState() => _SoundBloomAppState();
 }
 
 class _SoundBloomAppState extends State<SoundBloomApp> {
-  final SoundBloomShellController _controller = SoundBloomShellController();
+  late final SoundBloomShellController _controller =
+      SoundBloomShellController(inMemoryStorage: widget.inMemoryStorage);
 
   @override
   void dispose() {

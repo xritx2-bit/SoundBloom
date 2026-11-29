@@ -24,6 +24,20 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.13.1"
+  audio_engine:
+    dependency: "direct main"
+    description:
+      path: "../../packages/audio_engine"
+      relative: true
+    source: path
+    version: "0.1.0"
+  audio_output:
+    dependency: "direct main"
+    description:
+      path: "../../packages/audio_output"
+      relative: true
+    source: path
+    version: "0.1.0"
   boolean_selector:
     dependency: transitive
     description:
@@ -64,10 +78,25 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.1"
+  crypto:
+    dependency: transitive
+    description:
+      name: crypto
+      sha256: e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.0.8"
   design_system:
     dependency: "direct main"
     description:
       path: "../../packages/design_system"
+      relative: true
+    source: path
+    version: "0.1.0"
+  dsp_engine:
+    dependency: "direct main"
+    description:
+      path: "../../packages/dsp_engine"
       relative: true
     source: path
     version: "0.1.0"
@@ -153,6 +182,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.0.1"
+  local_storage:
+    dependency: "direct main"
+    description:
+      path: "../../packages/local_storage"
+      relative: true
+    source: path
+    version: "0.1.0"
   matcher:
     dependency: transitive
     description:
@@ -177,8 +213,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.0"
+  music_library:
+    dependency: "direct main"
+    description:
+      path: "../../packages/music_library"
+      relative: true
+    source: path
+    version: "0.1.0"
   path:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: path
       sha256: "75cca69d1490965be98c73ceaea117e8a04dd21217b37b292c9ddbec0d955bc5"
@@ -201,6 +244,20 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "7.1.0"
+  playback_clock:
+    dependency: "direct main"
+    description:
+      path: "../../packages/playback_clock"
+      relative: true
+    source: path
+    version: "0.1.0"
+  playback_state:
+    dependency: "direct main"
+    description:
+      path: "../../packages/playback_state"
+      relative: true
+    source: path
+    version: "0.1.0"
   sky_engine:
     dependency: transitive
     description: flutter
@@ -214,6 +271,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.10.2"
+  sqlite3:
+    dependency: transitive
+    description:
+      name: sqlite3
+      sha256: "3145bd74dcdb4fd6f5c6dda4d4e4490a8087d7f286a14dee5d37087290f0f8a2"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.9.4"
   stack_trace:
     dependency: transitive
     description:

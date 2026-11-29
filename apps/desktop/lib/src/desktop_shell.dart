@@ -262,127 +262,309 @@ class _TopUtilityBar extends StatelessWidget {
   }
 }
 
-class _MainContentSurface extends StatelessWidget {
+class _MainContentSurface extends StatefulWidget {
   const _MainContentSurface({required this.controller});
   final SoundBloomShellController controller;
 
   @override
+  State<_MainContentSurface> createState() => _MainContentSurfaceState();
+}
+
+class _MainContentSurfaceState extends State<_MainContentSurface> {
+  final TextEditingController _folderController = TextEditingController();
+
+  @override
+  void dispose() {
+    _folderController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
     final theme = Theme.of(context);
     final tokens = theme.extension<SoundBloomGlassTokens>()!;
     final dest = controller.destination;
 
     return LiquidGlassSurface(
       padding: const EdgeInsets.all(24),
-      child: dest == NavDestination.settings
-          ? _SettingsView(controller: controller)
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(dest.label, style: theme.textTheme.headlineMedium),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: tokens.borderColor),
-                      ),
-                      child: Text(
-                        'Phase 3 Desktop Shell',
-                        style: theme.textTheme.bodySmall,
-                      ),
+      child: switch (dest) {
+        NavDestination.settings => _SettingsView(controller: controller),
+        NavDestination.library ||
+        NavDestination.search ||
+        NavDestination.likedSongs =>
+          _LibraryTracksView(
+            controller: controller,
+            folderController: _folderController,
+            likedOnly: dest == NavDestination.likedSongs,
+          ),
+        _ => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(dest.label, style: theme.textTheme.headlineMedium),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
                     ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  _subtitleFor(dest, controller.searchQuery),
-                  style: theme.textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 22),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final cols = constraints.maxWidth >= 760
-                          ? 3
-                          : (constraints.maxWidth >= 460 ? 2 : 1);
-                      return GridView.count(
-                        crossAxisCount: cols,
-                        crossAxisSpacing: 14,
-                        mainAxisSpacing: 14,
-                        childAspectRatio: 1.35,
-                        children: [
-                          LiquidGlassSurface(
-                            enableHoverLift: true,
-                            onTap: () => controller
-                                .selectDestination(NavDestination.library),
-                            child: const _FeatureStatusCard(
-                              icon: TechnicalIconName.library,
-                              title: 'Local Music Library',
-                              description:
-                                  'Background FLAC/ALAC/WAV scanning & indexing arrives in Phase 4.',
-                            ),
-                          ),
-                          LiquidGlassSurface(
-                            enableHoverLift: true,
-                            onTap: () => controller
-                                .selectDestination(NavDestination.audioStudio),
-                            child: const _FeatureStatusCard(
-                              icon: TechnicalIconName.dac,
-                              title: 'WASAPI & USB DAC',
-                              description:
-                                  'Native Windows WASAPI Exclusive & bit-perfect path verification arrives in Phase 5.',
-                            ),
-                          ),
-                          LiquidGlassSurface(
-                            enableHoverLift: true,
-                            onTap: controller.toggleFullscreen,
-                            child: const _FeatureStatusCard(
-                              icon: TechnicalIconName.aurora,
-                              title: 'Immersive Fullscreen',
-                              description:
-                                  'Press F11 or click here to preview the borderless immersive mode.',
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: tokens.borderColor),
+                    ),
+                    child: Text(
+                      '${controller.tracks.length} tracks indexed',
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _subtitleFor(dest, controller.searchQuery),
+                style: theme.textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 22),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = constraints.maxWidth >= 760
+                        ? 3
+                        : (constraints.maxWidth >= 460 ? 2 : 1);
+                    return GridView.count(
+                      crossAxisCount: cols,
+                      crossAxisSpacing: 14,
+                      mainAxisSpacing: 14,
+                      childAspectRatio: 1.35,
+                      children: [
+                        LiquidGlassSurface(
+                          enableHoverLift: true,
+                          onTap: () => controller
+                              .selectDestination(NavDestination.library),
+                          child: _FeatureStatusCard(
+                            icon: TechnicalIconName.library,
+                            title: 'Local Music Library',
+                            description:
+                                '${controller.tracks.length} tracks in SQLite. Click to scan folders and play FLAC/ALAC/WAV.',
+                          ),
+                        ),
+                        LiquidGlassSurface(
+                          enableHoverLift: true,
+                          onTap: () => controller
+                              .selectDestination(NavDestination.settings),
+                          child: _FeatureStatusCard(
+                            icon: TechnicalIconName.dac,
+                            title: 'WASAPI & USB DAC',
+                            description: controller.isNativeAudioLoaded
+                                ? '${controller.outputDevices.length} Windows audio endpoints detected.'
+                                : 'Native WASAPI DLL ready to compile once VS Build Tools is installed.',
+                          ),
+                        ),
+                        LiquidGlassSurface(
+                          enableHoverLift: true,
+                          onTap: controller.toggleFullscreen,
+                          child: const _FeatureStatusCard(
+                            icon: TechnicalIconName.aurora,
+                            title: 'Immersive Fullscreen',
+                            description:
+                                'Press F11 or click here to preview the borderless immersive mode.',
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+      },
     );
   }
 
   String _subtitleFor(NavDestination dest, String query) {
     if (dest == NavDestination.search && query.isNotEmpty) {
-      return 'Query: "$query" — Local and authorized provider search indexes connect in Phase 4 and Phase 10.';
+      return 'Searching indexed library for "$query".';
     }
     return switch (dest) {
       NavDestination.home =>
-        'Music in its purest form. Import local music in Phase 4 or explore Audio Studio & Theme settings.',
+        'Music in its purest form. Scan local FLAC/ALAC/WAV folders in Library or configure WASAPI in Settings.',
       NavDestination.discover =>
-        'Authorized global catalogs, regional charts, and live lossless internet radio connect in Phase 10–11.',
+        'Authorized global catalogs and live lossless radio connect in Phase 10–11.',
       NavDestination.search =>
-        'Type above to search local metadata and authorized music catalogs.',
+        'Type above to search local metadata across title, artist, album, and genre.',
       NavDestination.library =>
-        'Recursive folder scanning and FLAC/ALAC/WAV metadata indexing will populate this view.',
-      NavDestination.likedSongs => 'Your favorited tracks appear here.',
+        'Background folder scanner and local SQLite index.',
+      NavDestination.likedSongs => 'Your favorited tracks.',
       NavDestination.playlists =>
-        'Create, import, and export playlists across local and authorized sources.',
+        'Create, import, and export playlists across local sources.',
       NavDestination.downloads => 'Offline cached tracks appear here.',
-      NavDestination.history => 'Playback history will be recorded here.',
+      NavDestination.history => 'Listening history recorded in SQLite.',
       NavDestination.audioStudio =>
-        '10-band Graphic EQ, Parametric EQ, AutoEQ IEM profiles, and clipping-safe preamp arrive in Phase 6.',
+        '10-band Graphic EQ, Parametric EQ, AutoEQ IEM profiles, and frequency graph arrive in Phase 6.',
       NavDestination.themeStudio =>
         'Live glass blur, opacity, radius, Aurora palette, and lyric preset studio arrives in Phase 9.',
-      NavDestination.settings => 'Configure appearance, performance, and accessibility.',
+      NavDestination.settings =>
+        'Configure WASAPI output, bit-perfect mode, appearance, and accessibility.',
     };
+  }
+}
+
+class _LibraryTracksView extends StatelessWidget {
+  const _LibraryTracksView({
+    required this.controller,
+    required this.folderController,
+    required this.likedOnly,
+  });
+
+  final SoundBloomShellController controller;
+  final TextEditingController folderController;
+  final bool likedOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    final items = likedOnly ? controller.likedTracks : controller.filteredTracks;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                likedOnly ? 'Liked Songs' : 'Music Library',
+                style: theme.textTheme.headlineMedium,
+              ),
+            ),
+            if (controller.isScanning)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (!likedOnly)
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: folderController,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    hintText: r'Enter folder path (e.g. C:\Users\...\Music)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton(
+                onPressed: controller.isScanning
+                    ? null
+                    : () => controller.scanFolder(folderController.text),
+                child: const Text('Scan Folder'),
+              ),
+            ],
+          ),
+        if (controller.statusMessage != null) ...[
+          const SizedBox(height: 8),
+          Text(controller.statusMessage!, style: theme.textTheme.bodySmall),
+        ],
+        const SizedBox(height: 14),
+        Expanded(
+          child: items.isEmpty
+              ? Center(
+                  child: Text(
+                    likedOnly
+                        ? 'No liked tracks yet.'
+                        : 'No tracks indexed yet. Enter a music folder path above and click Scan Folder.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                )
+              : ListView.separated(
+                  key: const Key('library_track_list'),
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) => Divider(
+                    height: 1,
+                    color: tokens.borderColor.withValues(alpha: 0.4),
+                  ),
+                  itemBuilder: (context, index) {
+                    final track = items[index];
+                    final isCurrent = controller.currentTrack?.id == track.id;
+                    return ListTile(
+                      selected: isCurrent,
+                      selectedColor: tokens.iceBlueAccent,
+                      leading: IconButton(
+                        tooltip: 'Play track',
+                        onPressed: () => controller.playFromList(items, index),
+                        icon: TechnicalIcon(
+                          isCurrent && controller.isPlaying
+                              ? TechnicalIconName.pause
+                              : TechnicalIconName.play,
+                          size: 18,
+                          color: isCurrent ? tokens.iceBlueAccent : null,
+                        ),
+                      ),
+                      title: Text(
+                        track.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${track.artist} • ${track.album} • ${track.format.formattedSummary}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (track.format.isHiRes)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: tokens.iceBlueAccent),
+                              ),
+                              child: Text(
+                                'Hi-Res',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: tokens.iceBlueAccent,
+                                ),
+                              ),
+                            ),
+                          IconButton(
+                            tooltip: 'Add to queue',
+                            onPressed: () => controller.addToQueue(track),
+                            icon: const TechnicalIcon(
+                              TechnicalIconName.queue,
+                              size: 16,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: track.isLiked ? 'Unlike' : 'Like',
+                            onPressed: () => controller.toggleLike(track),
+                            icon: TechnicalIcon(
+                              TechnicalIconName.heart,
+                              size: 16,
+                              color: track.isLiked ? tokens.violetAccent : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                      onTap: () => controller.playFromList(items, index),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
   }
 }
 
@@ -453,6 +635,64 @@ class _SettingsView extends StatelessWidget {
       children: [
         Text('Settings', style: theme.textTheme.headlineMedium),
         const SizedBox(height: 16),
+        Text('Audio Output (WASAPI)', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        ListTile(
+          title: const Text('Native Engine Status'),
+          subtitle: Text(
+            controller.isNativeAudioLoaded
+                ? 'soundbloom_audio.dll loaded'
+                : 'Not compiled yet (Visual Studio 2022 Build Tools required)',
+          ),
+          trailing: TextButton(
+            onPressed: controller.refreshOutputDevices,
+            child: const Text('Refresh Devices'),
+          ),
+        ),
+        if (controller.outputDevices.isNotEmpty)
+          DropdownButtonFormField<String?>(
+            initialValue: controller.selectedDeviceId,
+            decoration: const InputDecoration(
+              labelText: 'Output Device',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              const DropdownMenuItem<String?>(
+                value: null,
+                child: Text('System Default Audio Device'),
+              ),
+              for (final dev in controller.outputDevices)
+                DropdownMenuItem<String?>(
+                  value: dev.id,
+                  child: Text('${dev.name} (${dev.transport.name})'),
+                ),
+            ],
+            onChanged: controller.selectOutputDevice,
+          ),
+        SwitchListTile(
+          title: const Text('WASAPI Exclusive Mode'),
+          subtitle: const Text(
+            'Requests exclusive hardware control; other apps may be muted on the selected DAC. Falls back to Shared Mode if unsupported.',
+          ),
+          value: controller.exclusiveRequested,
+          onChanged: (val) => controller.setOutputMode(
+            exclusive: val,
+            bitPerfect: controller.bitPerfectRequested && val,
+          ),
+        ),
+        SwitchListTile(
+          title: const Text('Bit-Perfect Playback Mode'),
+          subtitle: const Text(
+            'Bypasses EQ, digital volume, and resampling when lossless + WASAPI Exclusive are confirmed.',
+          ),
+          value: controller.bitPerfectRequested,
+          onChanged: (val) => controller.setOutputMode(
+            exclusive: val ? true : controller.exclusiveRequested,
+            bitPerfect: val,
+          ),
+        ),
+        const Divider(height: 28),
+        Text('Appearance & Accessibility', style: theme.textTheme.titleLarge),
         SwitchListTile(
           title: const Text('Dark Mode'),
           subtitle: const Text('Switch between Dark Midnight and Pure Frost Light'),

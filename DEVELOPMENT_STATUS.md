@@ -1,30 +1,32 @@
 # Development Status
 
-**Current Phase:** Phase 3 Shell & Tests Complete — Native Windows Build Blocked on UAC VS Build Tools Install  
+**Current Stage:** Phase 4 & Phase 5 Code + Unit/Widget Tests Complete — Native Windows Compile & Hardware Audio Verification Blocked on VS Build Tools UAC  
 **Last Updated:** 2026-11-30
+
+## Status Legend
+- **Implemented:** Source code written in repository.
+- **Compiled:** Built cleanly to native binary (`soundbloom_desktop.exe` / `soundbloom_audio.dll`).
+- **Tested:** Automated Dart/Flutter unit or widget tests passing.
+- **Hardware-Verified:** Tested end-to-end with real audio output on Windows hardware / USB DAC.
+- **Blocked:** Waiting on external dependency or user elevation.
 
 ## Phase Tracker
 
-| Phase | Description | Status | Notes |
-|---|---|---|---|
-| Phase 0 | Environment audit and dependency verification | Done | Audit complete; Git & workspace initialized |
-| Phase 1 | Reference analysis and authorized architectural research | Done | `REFERENCE_ANALYSIS.md`, `RESEARCH_REPORT.md`, `ARCHITECTURE.md` |
-| Phase 2 | Brand assets, Liquid Glass design system, technical icons | Done (Tested) | Brand ICO/PNGs/splashes + 31 SVGs + `design_system` widget tests passing |
-| Phase 3 | Desktop application shell and navigation | Done (Headless Tested; Win32 compile blocked) | Shell, navigation, shortcuts, inspector, and tests passing; Windows `.exe` compile blocked on VS Build Tools UAC |
-| Phase 4 | Native audio engine and local music library | Pending | Blocked on MSVC C++ / CMake / Windows 11 SDK installation |
-| Phase 5 | WASAPI, lossless playback, USB DAC, bit-perfect validation | Pending | — |
-| Phase 6 | Parametric EQ, IEM profiles, Audio Studio | Pending | — |
-| Phase 7 | Lyrics synchronization and 5 typography presets | Pending | — |
-| Phase 8 | Immersive fullscreen, Aurora lighting, visualizers | Pending | — |
-| Phase 9 | Theme Studio and customization | Pending | — |
-| Phase 10 | Search, discovery, conventional recommendations | Pending | — |
-| Phase 11 | Optional backend and authorized provider integrations | Pending | — |
-| Phase 12 | Performance optimization and accessibility | Pending | — |
-| Phase 13 | Security audit, testing, Windows packaging | Pending | — |
-| Phase 14 | Android adaptation and testing | Pending | Blocked on Android SDK |
-| Phase 15 | Future iOS support and additional integrations | Pending | — |
+| Phase | Description | Implementation | Compilation | Automated Tests | Hardware Verification | Notes |
+|---|---|---|---|---|---|---|
+| Phase 0 | Environment audit & project structure | Implemented | N/A | N/A | N/A | Git & workspace initialized (`2662ea6`) |
+| Phase 1 | Reference analysis & architectural research | Implemented | N/A | N/A | N/A | `REFERENCE_ANALYSIS.md`, `RESEARCH_REPORT.md`, `ARCHITECTURE.md` |
+| Phase 2 | Brand assets, Liquid Glass design system, technical icons | Implemented | Blocked (Win32) | **Tested (3/3)** | N/A | ICO/PNGs/splashes, 31 SVGs, `design_system` tests pass |
+| Phase 3 | Desktop application shell & navigation | Implemented | Blocked (Win32) | **Tested (1/1)** | Blocked (Win32) | Wired to real library/SQLite/clock/audio controller |
+| Phase 4 | Local music library, SQLite storage, clock, queue, 64-bit DSP core | Implemented | Dart Tested | **Tested (8/8)** | Blocked (Win32) | `local_storage`, `music_library`, `playback_clock`, `playback_state`, `dsp_engine` |
+| Phase 5 | Native C++20 WASAPI Shared/Exclusive, USB DAC, bit-perfect, FFI | Implemented | **Blocked** | **Tested (3/3 FFI/Policy)** | **Blocked** | C++20 WASAPI/decoder/DSP code & `CMakeLists.txt` written; awaits MSVC/Windows SDK |
+| Phase 6–13 | Audio Studio, Lyrics, Fullscreen/Aurora, Theme Studio, Search, Backend, Packaging | Pending | Pending | Pending | Pending | Deferred until Step 4 native Windows build & playback verification completes |
+| Phase 14–15 | Android & iOS adaptation | Pending | Blocked (Android SDK) | Pending | Pending | Deferred after Windows release |
 
-## Active Blocker: Visual Studio 2022 Build Tools Elevation
-- **Flutter 3.50.1 (`stable`) & Dart 3.14.0** are installed at `C:\Users\xritx\AppData\Local\flutter` and configured in User `PATH`.
-- **Visual Studio 2022 Build Tools** installer (`vs_BuildTools.exe`) was downloaded via `winget` to `C:\Users\xritx\AppData\Local\Temp\WinGet\Microsoft.VisualStudio.2022.BuildTools.17.14.45\vs_BuildTools.exe`, but Windows denied UAC elevation (`0x80070642` / `Start-Process -Verb RunAs: The request is not supported`) inside the non-interactive background agent process.
-- User action needed: run the downloaded installer from an interactive Windows Terminal/PowerShell and accept the Microsoft-signed UAC prompt so `flutter build windows` and Phase 4 C++20 compilation can proceed.
+## Active Blocker (Step 1 / Step 4)
+- **Visual Studio 2022 Build Tools (`vswhere.exe` absent, Windows Kits absent):** Windows blocks UAC elevation inside Antigravity's non-interactive background shell (`0x80070642` / `Start-Process -Verb RunAs: The request is not supported`).
+- **Action Required from User:** Run the downloaded Microsoft installer in an interactive Windows PowerShell / Terminal and accept the Microsoft-signed UAC prompt:
+  ```powershell
+  & "$env:TEMP\WinGet\Microsoft.VisualStudio.2022.BuildTools.17.14.45\vs_BuildTools.exe" --passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended
+  ```
+- Once installed, we will run `flutter doctor -v`, compile `soundbloom_audio.dll` + `flutter build windows`, launch `soundbloom_desktop.exe`, and execute real audio playback tests on `test-media/` before advancing to Phase 6.

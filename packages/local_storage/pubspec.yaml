@@ -1,0 +1,16 @@
+name: local_storage
+description: Local SQLite storage, schema migrations, library persistence, session state, and device preferences.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  app_core:
+    path: ../../packages/app_core
+  path: ^1.9.0
+  sqlite3: ^2.4.6
+
+dev_dependencies:
+  test: ^1.25.0
