@@ -662,6 +662,7 @@ class _SettingsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return ListView(
+      key: const Key('settings_list_view'),
       children: [
         Text('Settings', style: theme.textTheme.headlineMedium),
         const SizedBox(height: 16),
@@ -776,6 +777,61 @@ class _SettingsView extends StatelessWidget {
             },
           ),
         ),
+        const Divider(height: 28),
+        Text('Background Playback & System Tray', style: theme.textTheme.titleLarge),
+        SwitchListTile(
+          title: const Text('Minimize to System Tray'),
+          subtitle: const Text(
+            'Hides window to the notification area while native WASAPI playback continues uninterrupted',
+          ),
+          value: controller.backgroundConfig.minimizeToTray,
+          onChanged: controller.setMinimizeToTray,
+        ),
+        SwitchListTile(
+          title: const Text('Close Button Minimizes to Tray'),
+          subtitle: const Text(
+            'Clicking close hides SoundBloom to the tray instead of exiting the audio engine',
+          ),
+          value: controller.backgroundConfig.closeToTray,
+          onChanged: controller.setCloseToTray,
+        ),
+        SwitchListTile(
+          title: const Text('Suspend Glass, Aurora & Visualizers in Background'),
+          subtitle: const Text(
+            'Suspends GPU shaders and animations when minimized or screen-off while preserving playback clock and bit-perfect DSP',
+          ),
+          value: controller.backgroundConfig.suspendVisualsWhenHidden,
+          onChanged: controller.setSuspendVisualsWhenHidden,
+        ),
+        SwitchListTile(
+          title: const Text('Pause When Headphones / USB DAC Disconnects'),
+          subtitle: const Text(
+            'Controls portable audio interruption behavior (Windows & Phase 14 Android Media3)',
+          ),
+          value: controller.backgroundConfig.pauseOnHeadphonesDisconnected,
+          onChanged: controller.setPauseOnHeadphonesDisconnected,
+        ),
+        ListTile(
+          title: const Text('Background Visual State'),
+          subtitle: Text(
+            controller.isVisualRenderingSuspended
+                ? 'Visual shaders suspended (Audio & Clock active)'
+                : 'Foreground rendering active • Windows SMTC enabled',
+          ),
+          trailing: Wrap(
+            spacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: controller.hideToTray,
+                child: const Text('Hide to Tray'),
+              ),
+              TextButton(
+                onPressed: controller.quitApplication,
+                child: const Text('Quit Cleanly'),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -805,6 +861,7 @@ class _FullscreenShellView extends StatelessWidget {
       onSelectLayout: controller.selectFullscreenLayout,
       onSelectVisualizer: controller.selectVisualizerStyle,
       reducedMotion: controller.reducedMotion,
+      suspendVisuals: controller.isVisualRenderingSuspended,
     );
   }
 }

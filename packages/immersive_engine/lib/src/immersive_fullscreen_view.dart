@@ -51,6 +51,7 @@ class ImmersiveFullscreenView extends StatefulWidget {
       Color(0xFFA855F7),
     ],
     this.reducedMotion = false,
+    this.suspendVisuals = false,
   });
 
   final Track? track;
@@ -71,6 +72,7 @@ class ImmersiveFullscreenView extends StatefulWidget {
   final ValueChanged<VisualizerStyle> onSelectVisualizer;
   final List<Color> palette;
   final bool reducedMotion;
+  final bool suspendVisuals;
 
   @override
   State<ImmersiveFullscreenView> createState() =>
@@ -83,6 +85,11 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
   bool _controlsVisible = true;
   Timer? _hideTimer;
 
+  bool get _shouldAnimate =>
+      !widget.suspendVisuals &&
+      !widget.reducedMotion &&
+      !widget.auroraSettings.staticLighting;
+
   @override
   void initState() {
     super.initState();
@@ -92,10 +99,22 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
         milliseconds: (widget.auroraSettings.speedSeconds * 1000).round().clamp(3000, 30000),
       ),
     );
-    if (!widget.reducedMotion && !widget.auroraSettings.staticLighting) {
+    if (_shouldAnimate) {
       _auroraController.repeat();
     }
     _scheduleAutoHide();
+  }
+
+  @override
+  void didUpdateWidget(covariant ImmersiveFullscreenView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_shouldAnimate) {
+      if (!_auroraController.isAnimating) {
+        _auroraController.repeat();
+      }
+    } else if (_auroraController.isAnimating) {
+      _auroraController.stop();
+    }
   }
 
   @override
@@ -149,8 +168,8 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
                   ),
                 ),
 
-              // Aurora Ambient Lighting (minimal/disabled in Monochrome mode)
-              if (!isMono)
+              // Aurora Ambient Lighting (suspended when minimized/hidden or in Monochrome mode)
+              if (!isMono && !widget.suspendVisuals)
                 AnimatedBuilder(
                   animation: _auroraController,
                   builder: (context, _) {
@@ -284,15 +303,17 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
       lyrics: widget.lyrics,
       position: widget.position,
       preset: widget.lyricPreset,
-      bassEnergy: widget.analysis.bassEnergy,
-      reducedMotion: widget.reducedMotion,
+      bassEnergy: widget.suspendVisuals ? 0.0 : widget.analysis.bassEnergy,
+      reducedMotion: widget.reducedMotion || widget.suspendVisuals,
     );
 
     return switch (widget.layout) {
       FullscreenLayout.lyricsOnly ||
       FullscreenLayout.secondMonitor =>
         lyricsWidget,
-      FullscreenLayout.audioVisualizer => Column(
+      FullscreenLayout.audioVisualizer => widget.suspendVisuals
+          ? const SizedBox.shrink()
+          : Column(
           children: [
             if (!widget.analysis.isLivePcmAvailable)
               Padding(

@@ -245,7 +245,8 @@ class PlaybackQueueManager {
     if (!_changes.isClosed) _changes.add(null);
   }
 
-  void _persistAndNotify() {
+  /// Writes current queue and authoritative clock position to SQLite immediately.
+  void persistSessionNow() {
     storage?.savePlaybackSession(
       PersistedPlaybackSession(
         currentTrackId: currentTrack?.id,
@@ -257,6 +258,10 @@ class PlaybackQueueManager {
         volume: _volume,
       ),
     );
+  }
+
+  void _persistAndNotify() {
+    persistSessionNow();
     if (!_changes.isClosed) {
       _changes.add(null);
     }

@@ -32,3 +32,18 @@ Every track playback session constructs a live `SignalPath` object from actual h
 3. **DSP State:** `Bypassed (Bit-Perfect)` or active stage list (`Preamp -4.0 dB -> Parametric EQ -> Limiter`).
 4. **Resampler:** `Bypassed (Native Rate)` or `libsamplerate Sinc (X -> Y Hz)`.
 5. **Output:** Device name, WASAPI Shared/Exclusive, negotiated hardware format, and Bit-Perfect verification badge (`Verified`, `Requested / Unverified`, `Standard`, `DSP Processed`, `Resampled`).
+
+## 5. Cross-Platform Background Playback & Power Optimization Architecture
+Uninterrupted background playback separates the OS audio/media session lifecycle (`BackgroundSessionCoordinator` + `PlatformBackgroundAdapter` in `packages/playback_state`) from GPU-driven Flutter visuals:
+1. **Windows 11 Desktop (`apps/desktop/windows/runner/background_bridge.cpp`):**
+   - **System Tray (`Shell_NotifyIconW`):** Uses SoundBloom's approved `IDI_APP_ICON` icon in the notification area with track tooltip, click-to-restore, and tray context menu (**Show SoundBloom**, **Play / Pause**, **Next Track**, **Previous Track**, **Exit SoundBloom**).
+   - **Minimize & Optional Close-to-Tray:** Configurable `minimizeToTray` and `closeToTray` preferences persisted in SQLite `app_settings`; hiding/minimizing keeps `soundbloom_audio.dll` (`Pro Audio` MMCSS WASAPI thread) running uninterrupted.
+   - **Windows System Media Transport Controls (SMTC) & Global Media Keys:** Integrates `ISystemMediaTransportControlsInterop`, `IMusicDisplayProperties2`, album thumbnail streaming (`RandomAccessStreamReference`), timeline seeking, and OS media transport buttons (`Play`, `Pause`, `Next`, `Previous`, `Stop`, `Seek`) plus `WM_APPCOMMAND`.
+   - **Clean Shutdown:** `WM_CLOSE` (when `closeToTray == false`) or tray Exit triggers queue/position checkpointing, pauses/closes WASAPI resources (`sb_engine_destroy`), deletes the tray icon, and releases SMTC tokens cleanly.
+2. **Android Phase 14 (Mandatory Foreground `MediaSessionService`):**
+   - Reference Kotlin/Manifest architecture in [SoundBloomMediaService.kt](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/platforms/android_media3/SoundBloomMediaService.kt) and [AndroidManifest_background_snippet.xml](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/platforms/android_media3/AndroidManifest_background_snippet.xml): `foregroundServiceType="mediaPlayback"`, lockscreen/notification artwork & seeking, Bluetooth/wired/USB DAC `ACTION_AUDIO_BECOMING_NOISY` configurable pause, `AudioFocus` call interruption handling, network drop recovery, and preserved queue/position across screen-off and app switches (respecting Android OS force-stop rules).
+3. **iOS Future Phase (`AVAudioSession`):**
+   - Reference contract in [SoundBloomAudioSessionHandler.swift](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/platforms/ios_avaudiosession/SoundBloomAudioSessionHandler.swift): `.playback` `AVAudioSession` with `.longFormAudio` routing, `MPNowPlayingInfoCenter`, and `MPRemoteCommandCenter`.
+4. **Audio Quality & Render Suspension:**
+   - Minimized, hidden-to-tray, or display-off states (`WM_POWERBROADCAST` `GUID_CONSOLE_DISPLAY_STATE` / `AppLifecycleState`) immediately suspend `BackdropFilter` Liquid Glass shaders, Aurora corner/edge animations, FFT audio tap analysis, visualizers, and lyric animations while keeping the WASAPI engine, active DSP/AutoEQ chain or bit-perfect Exclusive path, and `AuthoritativePlaybackClock` running without resampling or downsampling. Restoring visibility resumes visual rendering and exact lyric sync immediately.
+

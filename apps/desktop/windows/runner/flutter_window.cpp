@@ -27,6 +27,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  background_bridge_ = std::make_unique<SoundBloomBackgroundBridge>(GetHandle());
+  background_bridge_->AttachFlutterController(flutter_controller_.get());
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +43,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (background_bridge_) {
+    background_bridge_->Detach();
+    background_bridge_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -51,6 +58,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (background_bridge_) {
+    LRESULT bridge_result = 0;
+    if (background_bridge_->HandleWindowMessage(
+            hwnd, message, wparam, lparam, &bridge_result)) {
+      return bridge_result;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

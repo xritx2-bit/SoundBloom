@@ -17,6 +17,8 @@ import 'package:playback_clock/playback_clock.dart';
 import 'package:playback_state/playback_state.dart';
 import 'package:theme_studio/theme_studio.dart';
 
+import 'windows_background_adapter.dart';
+
 enum NavDestination {
   home('Home'),
   discover('Discover'),
@@ -46,9 +48,13 @@ enum RightPanelTab {
 enum PlaybackRepeatMode { off, queue, track }
 
 /// Coordinates desktop UI shell state across audio playback, DSP, lyrics,
-/// immersive Aurora/visualizers, Theme Studio, and discovery engines.
-class SoundBloomShellController extends ChangeNotifier {
-  SoundBloomShellController({bool inMemoryStorage = false}) {
+/// immersive Aurora/visualizers, Theme Studio, discovery, and background playback.
+class SoundBloomShellController extends ChangeNotifier
+    with WidgetsBindingObserver {
+  SoundBloomShellController({
+    bool inMemoryStorage = false,
+    PlatformBackgroundAdapter? backgroundAdapter,
+  }) {
     _database = inMemoryStorage
         ? SoundBloomDatabase.openInMemory()
         : SoundBloomDatabase.openFile(_defaultDatabasePath());
@@ -58,6 +64,12 @@ class SoundBloomShellController extends ChangeNotifier {
       clock: _clock,
       queueManager: _queueManager,
       storage: _database,
+    );
+    _background = BackgroundSessionCoordinator(
+      clock: _clock,
+      queueManager: _queueManager,
+      storage: _database,
+      adapter: backgroundAdapter ?? WindowsBackgroundAdapter(),
     );
     _scanner = LocalLibraryScanner(
       database: _database,
@@ -78,7 +90,25 @@ class SoundBloomShellController extends ChangeNotifier {
     _devices = _audioEngine.listOutputDevices();
     _dspConfig = BuiltInEqPresets.all.first.config;
 
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      _observerRegistered = true;
+    } catch (_) {
+      // Safe if controller is instantiated before WidgetsBinding in pure tests.
+    }
+
+    unawaited(_background.initialize(
+      onRemoteCommand: handleMediaCommand,
+      onWindowStateChanged: (_) => notifyListeners(),
+      onExitRequested: _prepareCleanExit,
+    ));
+
     _clockSub = _clock.stream.listen((_) {
+      if (isVisualRenderingSuspended) {
+        // Keep audio + SMTC progress synchronized while skipping FFT and UI repaints.
+        unawaited(_background.publishCurrentSession(force: false));
+        return;
+      }
       if (_clock.isPlaying && _audioEngine.isNativeLibraryLoaded) {
         final tap = _audioEngine.readPcmAnalysisTap(frames: 512);
         if (tap.isNotEmpty) {
@@ -88,10 +118,12 @@ class SoundBloomShellController extends ChangeNotifier {
           );
         }
       }
+      unawaited(_background.publishCurrentSession(force: false));
       notifyListeners();
     });
     _queueSub = _queueManager.changes.listen((_) {
       _loadSidecarLyricsForCurrentTrack();
+      unawaited(_background.publishCurrentSession(force: true));
       notifyListeners();
     });
   }
@@ -100,11 +132,15 @@ class SoundBloomShellController extends ChangeNotifier {
   late final AuthoritativePlaybackClock _clock;
   late final PlaybackQueueManager _queueManager;
   late final AudioEngineController _audioEngine;
+  late final BackgroundSessionCoordinator _background;
   late final LocalLibraryScanner _scanner;
   late final DiscoveryEngine _discovery;
   final AudioAnalyzer _analyzer = AudioAnalyzer(fftSize: 512);
   StreamSubscription<PlaybackClockSnapshot>? _clockSub;
   StreamSubscription<void>? _queueSub;
+  bool _observerRegistered = false;
+  bool _appLifecycleHidden = false;
+  bool _disposed = false;
 
   NavDestination _destination = NavDestination.home;
   bool _sidebarCollapsed = false;
@@ -169,10 +205,18 @@ class SoundBloomShellController extends ChangeNotifier {
 
   Brightness get brightness => _brightness;
   bool get lowPowerMode => _lowPowerMode;
+  bool get effectiveLowPowerMode =>
+      _lowPowerMode || _highContrast || isVisualRenderingSuspended;
   bool get reducedMotion => _reducedMotion;
   bool get highContrast => _highContrast;
   double get textScale => _textScale;
   int get targetFps => _targetFps;
+
+  BackgroundPlaybackConfig get backgroundConfig => _background.config;
+  BackgroundWindowState get backgroundWindowState => _background.windowState;
+  bool get isVisualRenderingSuspended =>
+      _background.isVisualRenderingSuspended ||
+      (_background.config.suspendVisualsWhenHidden && _appLifecycleHidden);
 
   String get searchQuery => _searchQuery;
   bool get isScanning => _isScanning;
@@ -348,6 +392,7 @@ class SoundBloomShellController extends ChangeNotifier {
         await _audioEngine.playTrack(track);
       }
     }
+    unawaited(_background.publishCurrentSession(force: true));
     notifyListeners();
   }
 
@@ -369,6 +414,7 @@ class SoundBloomShellController extends ChangeNotifier {
 
   void seek(Duration target) {
     _audioEngine.seek(target);
+    unawaited(_background.publishCurrentSession(force: true));
     notifyListeners();
   }
 
@@ -538,10 +584,104 @@ class SoundBloomShellController extends ChangeNotifier {
     );
   }
 
+  Future<void> setMinimizeToTray(bool value) async {
+    await _background.updateConfig(
+      _background.config.copyWith(minimizeToTray: value),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setCloseToTray(bool value) async {
+    await _background.updateConfig(
+      _background.config.copyWith(closeToTray: value),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setSuspendVisualsWhenHidden(bool value) async {
+    await _background.updateConfig(
+      _background.config.copyWith(suspendVisualsWhenHidden: value),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setPauseOnHeadphonesDisconnected(bool value) async {
+    await _background.updateConfig(
+      _background.config.copyWith(pauseOnHeadphonesDisconnected: value),
+    );
+    notifyListeners();
+  }
+
+  Future<void> hideToTray() => _background.hideToTray();
+  Future<void> showMainWindow() => _background.showMainWindow();
+  Future<void> quitApplication() => _background.requestCleanQuit();
+
+  /// Updates simulated or native window visibility state cleanly.
+  void updateBackgroundWindowState(BackgroundWindowState state) {
+    _background.updateWindowState(state);
+    if (!state.isBackgrounded) {
+      unawaited(_background.publishCurrentSession(force: true));
+    }
+    notifyListeners();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final hidden = state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+    if (_appLifecycleHidden != hidden) {
+      _appLifecycleHidden = hidden;
+      if (hidden) {
+        _queueManager.persistSessionNow();
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> handleMediaCommand(MediaRemoteEvent event) async {
+    switch (event.command) {
+      case MediaRemoteCommand.play:
+        if (!_clock.isPlaying) await togglePlayPause();
+      case MediaRemoteCommand.pause:
+        if (_clock.isPlaying) await togglePlayPause();
+      case MediaRemoteCommand.togglePlayPause:
+        await togglePlayPause();
+      case MediaRemoteCommand.next:
+        await nextTrack();
+      case MediaRemoteCommand.previous:
+        await previousTrack();
+      case MediaRemoteCommand.stop:
+        if (_clock.isPlaying) {
+          _audioEngine.pause();
+        }
+        seek(Duration.zero);
+      case MediaRemoteCommand.seek:
+        if (event.seekPosition != null) {
+          seek(event.seekPosition!);
+        }
+    }
+    unawaited(_background.publishCurrentSession(force: true));
+  }
+
+  Future<void> _prepareCleanExit() async {
+    _queueManager.persistSessionNow();
+    if (_clock.isPlaying) {
+      _audioEngine.pause();
+    }
+  }
+
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    if (_observerRegistered) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observerRegistered = false;
+    }
     _clockSub?.cancel();
     _queueSub?.cancel();
+    _background.dispose();
     _audioEngine.dispose();
     _queueManager.dispose();
     _clock.dispose();

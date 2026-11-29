@@ -1,5 +1,6 @@
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
+import 'package:playback_state/playback_state.dart';
 
 import 'src/desktop_shell.dart';
 import 'src/shell_state.dart';
@@ -13,9 +14,11 @@ class SoundBloomApp extends StatefulWidget {
   const SoundBloomApp({
     super.key,
     this.inMemoryStorage = false,
+    this.backgroundAdapter,
   });
 
   final bool inMemoryStorage;
+  final PlatformBackgroundAdapter? backgroundAdapter;
 
   @override
   State<SoundBloomApp> createState() => _SoundBloomAppState();
@@ -23,7 +26,11 @@ class SoundBloomApp extends StatefulWidget {
 
 class _SoundBloomAppState extends State<SoundBloomApp> {
   late final SoundBloomShellController _controller =
-      SoundBloomShellController(inMemoryStorage: widget.inMemoryStorage);
+      SoundBloomShellController(
+    inMemoryStorage: widget.inMemoryStorage,
+    backgroundAdapter: widget.backgroundAdapter,
+  );
+  bool _lastSuspended = false;
 
   @override
   void dispose() {
@@ -37,18 +44,25 @@ class _SoundBloomAppState extends State<SoundBloomApp> {
       listenable: _controller,
       builder: (context, _) {
         final themeCfg = _controller.activeTheme;
+        final suspendOpaque = _controller.effectiveLowPowerMode;
+        final suspendMotion =
+            _controller.reducedMotion || _controller.isVisualRenderingSuspended;
+        final instantTransition = suspendMotion || _lastSuspended;
+        _lastSuspended = suspendMotion;
         final darkTokens = themeCfg.copyWith(brightness: Brightness.dark).toGlassTokens(
-              lowPowerOpaqueMode: _controller.lowPowerMode,
-              reducedMotion: _controller.reducedMotion,
+              lowPowerOpaqueMode: suspendOpaque,
+              reducedMotion: suspendMotion,
             );
         final lightTokens = themeCfg.copyWith(brightness: Brightness.light).toGlassTokens(
-              lowPowerOpaqueMode: _controller.lowPowerMode,
-              reducedMotion: _controller.reducedMotion,
+              lowPowerOpaqueMode: suspendOpaque,
+              reducedMotion: suspendMotion,
             );
 
         return MaterialApp(
           title: 'SoundBloom — Music in its purest form',
           debugShowCheckedModeBanner: false,
+          themeAnimationDuration:
+              instantTransition ? Duration.zero : const Duration(milliseconds: 180),
           themeMode: _controller.brightness == Brightness.dark
               ? ThemeMode.dark
               : ThemeMode.light,

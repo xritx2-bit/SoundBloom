@@ -242,6 +242,7 @@ class AudioEngineController {
     _stopTelemetryTimer();
     _native?.pause(_handle!);
     clock.setPlaying(false);
+    queueManager.persistSessionNow();
   }
 
   void resume() {
@@ -362,6 +363,7 @@ class AudioEngineController {
     try {
       lib.getTelemetry(h, ptr);
       final t = ptr.ref;
+      final wasPlaying = clock.isPlaying;
       if (t.sampleRateHz > 0) {
         clock.syncFromAudioThread(
           framesConsumed: t.framesConsumed,
@@ -372,6 +374,15 @@ class AudioEngineController {
           isPlaying: t.state == 1,
           isBuffering: t.state == 3,
         );
+      }
+      if (wasPlaying && t.state == 0) {
+        final next = queueManager.next(automaticAdvance: true);
+        if (next != null) {
+          unawaited(playTrack(next));
+        } else {
+          _stopTelemetryTimer();
+          queueManager.persistSessionNow();
+        }
       }
       final err = NativeAudioLibrary.readCString(t.lastError, 256);
       if (err.isNotEmpty) _lastError = err;

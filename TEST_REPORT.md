@@ -1,42 +1,31 @@
 # SoundBloom — Test & Verification Report
 
 **Date:** 2026-11-30  
-**Scope:** Dart/Flutter unit & widget tests, native C++20 DLL build, live USB DAC hardware verification (`Headphones (Audiocular Arc)`), static analysis, 10k discovery benchmark, Windows Release build, and portable packaging.
+**Scope:** Windows background playback (`SoundBloomBackgroundBridge`, SMTC, tray/minimize/close-to-tray, GPU render suspension, audio quality preservation), live USB DAC hardware verification (`Headphones (Audiocular Arc)`), Dart/Flutter unit & widget suites, static analysis, Windows Release compilation, and portable archive packaging.
 
 ---
 
-## 1. Summary Matrix
+## 1. Automated Verification Summary (Latest Run)
 
 | Suite / Check | Target | Measured Result | Classification |
 | :--- | :--- | :--- | :--- |
-| Native C++20 Engine Build | `packages/audio_engine/native/build` (`Release`) | Exited 0 (0 warnings, 0 errors) | Compiled |
-| Audio Engine & USB DAC Hardware Suite | `packages/audio_engine` (`dart test`, includes `usb_dac_hardware_test.dart`) | `00:03 +4: All tests passed!` | Hardware-Verified |
-| Discovery Engine & 10k Benchmark | `packages/discovery_engine` (`dart test`, includes `large_library_benchmark_test.dart`) | `00:00 +2: All tests passed!` (`insert=156ms, sqliteSearch=8ms, fuzzyMatch=236ms`) | Tested |
-| Core Packages (`app_core`, `design_system`, `local_storage`, `playback_clock`, `playback_state`, `music_library`, `dsp_engine`, `audio_output`, `audio_studio`, `immersive_engine`, `theme_studio`, `music_providers`) | Respective package `test` suites | `app_core` `2/2`, `design_system` `3/3`, `local_storage` `1/1`, `playback_clock` `2/2`, `playback_state` `1/1`, `music_library` `1/1`, `dsp_engine` `2/2`, `audio_output` `1/1`, `audio_studio` `1/1`, `immersive_engine` `3/3`, `theme_studio` `2/2`, `music_providers` `2/2` | Tested |
-| Desktop App Widget Suite | `apps/desktop` (`flutter test`) | `00:14 +1: All tests passed!` | Tested |
-| Static Analysis | `dart analyze` across 15 targets (`app_core`..`desktop`) | Exit code `0`, 0 errors, 0 warnings (`25 info` framework deprecation hints) | Tested |
-| Windows Desktop Release Build | `apps/desktop` (`flutter build windows --release`) | `Built build\windows\x64\runner\Release\soundbloom_desktop.exe` (`63.6s`) | Compiled |
-| Windows Portable Package & Runtime Launch | `scripts/package_windows.ps1` + exe launch | `dist\SoundBloom-0.1.0-win64-portable.zip` (`12,549,254` bytes, SHA-256 `EFB7D6E101E2070485AE6D5E49941CDA32D4BA474AF97B601E29B0F6F4C96DA6`), `AliveAfter3s=True` | Tested |
-| FastAPI Backend Tests | `backend/test_backend.py` | Not executed (`pytest`/`fastapi` not installed in system Python) | Pending |
-| Inno Setup Windows Installer | `scripts/soundbloom_installer.iss` | Script prepared; `iscc.exe` not invoked | Pending |
-| Physical Mid-Stream USB Unplug Test | `IMMNotificationClient::OnDeviceRemoved` | Code implemented; programmatic endpoint switching verified (`Audiocular Arc -> Realtek -> Audiocular Arc`); physical cable unplug not triggered in automated run | Pending Physical Check |
+| Native C++20 Runner + SMTC + Tray + `soundbloom_audio.dll` Build | `apps/desktop` (`flutter build windows --release`) | `Built build\windows\x64\runner\Release\soundbloom_desktop.exe` (`49.8s`, `/W4 /WX` clean) | Compiled |
+| Audio Engine, USB DAC & Background Continuity Suite | `packages/audio_engine` (`dart test`) | `00:03 +5: All tests passed!` (includes `background_playback_audio_test.dart`, `usb_dac_hardware_test.dart`, `wasapi_integration_test.dart`, `audio_engine_test.dart`) | Hardware-Verified & Tested |
+| Background Playback State & Queue Persistence Suite | `packages/playback_state` (`dart test`) | `00:00 +2: All tests passed!` (includes `BackgroundSessionCoordinator` visual suspension, SQLite config persistence, seek checkpointing) | Tested |
+| Immersive Engine Suite | `packages/immersive_engine` (`flutter test`) | `00:01 +3: All tests passed!` | Tested |
+| Desktop Shell, Accessibility & Background Suspension Suite | `apps/desktop` (`flutter test`) | `00:11 +3: All tests passed!` (real `test-media` scan, Low-Power opaque fallback, immediate `BackdropFilter` + `AuroraAmbientOverlay` suspension & restore on tray hide/show, remote media commands & DSP preservation) | Tested |
+| Static Analysis | `dart analyze` across all 15 targets | Exit code `0`, 0 errors, 0 warnings (`25 info` Flutter framework deprecation hints) | Tested |
+| Portable Package & Live Windows Launch | `scripts/package_windows.ps1` + exe smoke launch | `dist\SoundBloom-0.1.0-win64-portable.zip` (`SHA-256: 4378F6B17EA39816A03556DE6D37EF0FDD0DEF8014149FD1A7D1784D5188D8B1`), `ReleaseLaunch AliveAfter3s=True HasHwnd=True` | Compiled & Tested |
 
 ---
 
-## 2. USB DAC Hardware Verification Highlights (`Headphones (Audiocular Arc)`)
+## 2. Background Playback Verification Matrix (Honest Scope Breakdown)
 
-Detailed logs are recorded in [HARDWARE_VERIFICATION_REPORT.md](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/docs/HARDWARE_VERIFICATION_REPORT.md).
-
-- **Enumerated Endpoints:**
-  - `Headphones (Audiocular Arc)` (`usbDac`): Exclusive rates `[44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000]`, Exclusive bits `[16, 32]`, Shared mix `48000Hz/32-bit`.
-  - `Speaker (Realtek(R) Audio)` (`builtIn`): Exclusive rates `[44100, 48000, 88200, 96000, 176400, 192000]`, Exclusive bits `[16, 24]`, Shared mix `48000Hz/32-bit`.
-  - `Headphones (SpinBot Ranger HX300)` (`bluetooth`): Exclusive rates `[44100]`, Exclusive bits `[16]`, Shared mix `44100Hz/32-bit`.
-- **WASAPI Shared Mode (`Headphones (Audiocular Arc)`):**
-  - `44100 / 96000 / 192000 Hz` sources -> `out=48000Hz/32bit | Resampled Playback`
-  - `48000 Hz` source -> `out=48000Hz/32bit | Standard Playback`
-- **WASAPI Exclusive & Automatic Sample-Rate Switching (`Headphones (Audiocular Arc)`):**
-  - `44100 Hz` FLAC 16-bit -> `out=44100Hz/16bit | Verified Bit-Perfect`
-  - `48000 Hz` WAV 24-bit -> `out=48000Hz/32bit | Verified Bit-Perfect`
-  - `96000 Hz` FLAC 24-bit -> `out=96000Hz/32bit | Verified Bit-Perfect`
-  - `192000 Hz` FLAC 24-bit -> `out=192000Hz/32bit | Verified Bit-Perfect`
-- **Honest Qualification:** The Audiocular Arc rejects direct `24-bit` `wBitsPerSample` descriptors in Exclusive mode and accepts `16-bit` and `32-bit` integer PCM containers. SoundBloom packs 24-bit samples into `32-bit` zero-padded integer PCM (`24 -> 32-bit`), preserving sample-accurate 24-bit precision in software WASAPI Exclusive output; external electrical/optical bit-capture verification was not performed.
+| Scenario | Windows 11 Desktop Status | Android (Phase 14) / iOS (Future) Status |
+| :--- | :--- | :--- |
+| **Audio continuation when minimized / hidden to tray** | **Verified in code + `background_playback_audio_test.dart`:** Native WASAPI thread & `AuthoritativePlaybackClock` advance smoothly (`posDuringBg > posBefore`) while `isVisualRenderingSuspended == true`; no resampling/downsampling occurred. | Deferred to Phase 14 (`SoundBloomMediaService.kt` prepared). |
+| **Audio quality, Exclusive/Bit-Perfect & DSP preservation in background** | **Verified on `Headphones (Audiocular Arc)`:** `44.1 kHz` FLAC (`Verified Bit-Perfect`) and queue advance to `96 kHz` FLAC (`96000 Hz`, `Verified Bit-Perfect`), plus Parametric EQ (`Shared` mode `dspBypassed=false`), stayed identical across foreground/background transitions. | Deferred to Phase 14. |
+| **Visual GPU suspension & immediate restore** | **Verified in `desktop_shell_test.dart`:** `hideToTray()` removes `BackdropFilter` and `AuroraAmbientOverlay` on frame 0 (`themeAnimationDuration: Duration.zero`); `showMainWindow()` restores both immediately. | Contract wired in `BackgroundSessionCoordinator`. |
+| **Queue & playback position persistence** | **Verified in `playback_state_test.dart` & `background_playback_audio_test.dart`:** Pause, track transitions, seek, and 5s background checkpoints save queue + position to SQLite `playback_session`. | Deferred to Phase 14. |
+| **Windows System Tray, Minimize/Close-to-Tray, SMTC & Media Keys** | **Compiled & initialized (`background_bridge.cpp` + `WindowsBackgroundAdapter`):** Win32 `Shell_NotifyIconW`, tray context menu, `WM_CLOSE` close-to-tray, `WM_SIZE` minimize-to-tray, WinRT `ISystemMediaTransportControls` + `IMusicDisplayProperties2`, and `WM_APPCOMMAND` compiled cleanly under MSVC `/W4 /WX` and launched live. Interactive clicking of tray popup menu items and physical keyboard media-key clicks were not driven via GUI automation. | N/A (`SoundBloomMediaService.kt` / `SoundBloomAudioSessionHandler.swift` prepared). |
+| **USB DAC / Bluetooth disconnect recovery** | Programmatic endpoint switch `Audiocular Arc -> Speaker (Realtek(R) Audio) -> Audiocular Arc` passed in `usb_dac_hardware_test.dart`; physical cable unplug, incoming phone call audio focus, and Android Doze battery-saver modes require interactive device testing (Phase 14 for Android). | `ACTION_AUDIO_BECOMING_NOISY` & `AudioFocus` implemented in Phase 14 Kotlin blueprint. |
