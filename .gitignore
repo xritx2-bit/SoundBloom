@@ -1,0 +1,51 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.jks
+
+# Build and generated artifacts
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock.bak
+*.apk
+*.aab
+*.exe
+*.msi
+*.msix
+*.dll
+*.so
+*.dylib
+*.pdb
+*.obj
+*.o
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Tooling
+node_modules/
+
+# IDE / OS
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local databases & user test media
+*.db
+*.sqlite
+*.sqlite3
+test-media/*
+!test-media/.gitkeep
