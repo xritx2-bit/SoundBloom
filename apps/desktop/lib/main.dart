@@ -60,6 +60,16 @@ class _SoundBloomAppState extends State<SoundBloomApp> {
             brightness: Brightness.dark,
             tokens: darkTokens,
           ),
+          builder: (context, child) {
+            final mq = MediaQuery.of(context);
+            return MediaQuery(
+              data: mq.copyWith(
+                textScaler: TextScaler.linear(_controller.textScale),
+                highContrast: _controller.highContrast || mq.highContrast,
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           home: SoundBloomDesktopShell(controller: _controller),
         );
       },

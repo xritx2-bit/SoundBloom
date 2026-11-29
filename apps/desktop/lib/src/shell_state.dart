@@ -116,6 +116,9 @@ class SoundBloomShellController extends ChangeNotifier {
   Brightness _brightness = Brightness.dark;
   bool _lowPowerMode = false;
   bool _reducedMotion = false;
+  bool _highContrast = false;
+  double _textScale = 1.0;
+  int _targetFps = 60;
 
   String _searchQuery = '';
   bool _isScanning = false;
@@ -167,6 +170,9 @@ class SoundBloomShellController extends ChangeNotifier {
   Brightness get brightness => _brightness;
   bool get lowPowerMode => _lowPowerMode;
   bool get reducedMotion => _reducedMotion;
+  bool get highContrast => _highContrast;
+  double get textScale => _textScale;
+  int get targetFps => _targetFps;
 
   String get searchQuery => _searchQuery;
   bool get isScanning => _isScanning;
@@ -281,6 +287,25 @@ class SoundBloomShellController extends ChangeNotifier {
 
   void setReducedMotion(bool value) {
     _reducedMotion = value;
+    notifyListeners();
+  }
+
+  void setHighContrast(bool value) {
+    _highContrast = value;
+    if (value) _lowPowerMode = true;
+    notifyListeners();
+  }
+
+  void setTextScale(double value) {
+    _textScale = value.clamp(0.85, 1.35);
+    notifyListeners();
+  }
+
+  void setTargetFps(int fps) {
+    _targetFps = fps;
+    if (fps <= 30) {
+      _lowPowerMode = true;
+    }
     notifyListeners();
   }
 

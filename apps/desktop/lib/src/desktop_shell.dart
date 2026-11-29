@@ -743,6 +743,39 @@ class _SettingsView extends StatelessWidget {
           value: controller.reducedMotion,
           onChanged: controller.setReducedMotion,
         ),
+        SwitchListTile(
+          title: const Text('High Contrast Mode'),
+          subtitle: const Text(
+            'Forces opaque high-contrast surfaces and disables glass translucency',
+          ),
+          value: controller.highContrast,
+          onChanged: controller.setHighContrast,
+        ),
+        ListTile(
+          title: Text('Text Size (${(controller.textScale * 100).round()}%)'),
+          subtitle: Slider(
+            value: controller.textScale,
+            min: 0.85,
+            max: 1.35,
+            divisions: 10,
+            onChanged: controller.setTextScale,
+          ),
+        ),
+        ListTile(
+          title: const Text('Performance / Refresh Mode'),
+          trailing: DropdownButton<int>(
+            value: controller.targetFps,
+            items: const [
+              DropdownMenuItem(value: 30, child: Text('30 FPS (Battery Saver)')),
+              DropdownMenuItem(value: 60, child: Text('60 FPS (Standard)')),
+              DropdownMenuItem(value: 120, child: Text('120 FPS')),
+              DropdownMenuItem(value: 144, child: Text('144 FPS')),
+            ],
+            onChanged: (v) {
+              if (v != null) controller.setTargetFps(v);
+            },
+          ),
+        ),
       ],
     );
   }

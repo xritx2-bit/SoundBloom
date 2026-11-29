@@ -19,6 +19,10 @@ int32_t sb_enumerate_devices(SbEngineHandle engine, SbDeviceInfo* out_devices, i
   return engine ? engine->impl.enumerate_devices(out_devices, max_count) : 0;
 }
 
+int32_t sb_probe_device_capabilities(SbEngineHandle engine, const char* device_id, SbDeviceCapabilities* out_caps) {
+  return engine ? engine->impl.probe_device_capabilities(device_id, out_caps) : -1;
+}
+
 int32_t sb_set_output_device(SbEngineHandle engine, const char* device_id) {
   return engine ? engine->impl.set_output_device(device_id) : -1;
 }

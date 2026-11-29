@@ -9,6 +9,7 @@
 
 # Build and generated artifacts
 build/
+dist/
 .dart_tool/
 .flutter-plugins
 .flutter-plugins-dependencies

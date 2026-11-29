@@ -59,6 +59,7 @@ class AudioEngineController {
       final devices = <AudioOutputDevice>[];
       for (int i = 0; i < count; i++) {
         final item = (ptr + i).ref;
+        final itemId = NativeAudioLibrary.readCString(item.id, 256);
         final transport = switch (item.transportType) {
           1 => AudioDeviceTransport.usbDac,
           2 => AudioDeviceTransport.bluetooth,
@@ -66,19 +67,58 @@ class AudioEngineController {
           0 => AudioDeviceTransport.builtIn,
           _ => AudioDeviceTransport.virtualOrOther,
         };
+        final caps = probeDeviceCapabilities(itemId);
         devices.add(
           AudioOutputDevice(
-            id: NativeAudioLibrary.readCString(item.id, 256),
+            id: itemId,
             name: NativeAudioLibrary.readCString(item.name, 256),
             transport: transport,
             isDefault: item.isDefault != 0,
             supportsExclusiveMode: item.supportsExclusive != 0,
+            supportedSampleRatesHz: caps?.supportedSampleRatesHz ?? const <int>[],
+            supportedBitDepths: caps?.supportedBitDepths ?? const <int>[],
           ),
         );
       }
       return devices;
     } finally {
       calloc.free(ptr);
+    }
+  }
+
+  /// Queries real WASAPI Shared mix format & Exclusive supported sample rates/bit depths.
+  ({
+    int sharedMixSampleRateHz,
+    int sharedMixBitDepth,
+    List<int> supportedSampleRatesHz,
+    List<int> supportedBitDepths,
+  })? probeDeviceCapabilities(String deviceId) {
+    final lib = _native;
+    final h = _handle;
+    if (lib == null || h == null) return null;
+    final idPtr = deviceId.toNativeUtf8();
+    final capPtr = calloc<SbDeviceCapabilities>();
+    try {
+      final rc = lib.probeDeviceCapabilities(h, idPtr, capPtr);
+      if (rc != 0) return null;
+      final c = capPtr.ref;
+      final rates = <int>[
+        for (int i = 0; i < c.supportedRateCount.clamp(0, 8); i++)
+          c.supportedRatesHz[i],
+      ];
+      final bits = <int>[
+        for (int i = 0; i < c.supportedBitDepthCount.clamp(0, 4); i++)
+          c.supportedBitDepths[i],
+      ];
+      return (
+        sharedMixSampleRateHz: c.sharedMixSampleRateHz,
+        sharedMixBitDepth: c.sharedMixBitDepth,
+        supportedSampleRatesHz: rates,
+        supportedBitDepths: bits,
+      );
+    } finally {
+      calloc.free(idPtr);
+      calloc.free(capPtr);
     }
   }
 

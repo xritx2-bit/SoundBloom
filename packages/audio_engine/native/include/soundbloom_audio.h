@@ -92,10 +92,24 @@ typedef struct SbEngineTelemetry {
   char last_error[256];
 } SbEngineTelemetry;
 
+typedef struct SbDeviceCapabilities {
+  char id[256];
+  char name[256];
+  int32_t transport_type;
+  int32_t exclusive_supported;
+  int32_t shared_mix_sample_rate_hz;
+  int32_t shared_mix_bit_depth;
+  int32_t supported_rates_hz[8];
+  int32_t supported_rate_count;
+  int32_t supported_bit_depths[4];
+  int32_t supported_bit_depth_count;
+} SbDeviceCapabilities;
+
 SB_API SbEngineHandle sb_engine_create(void);
 SB_API void sb_engine_destroy(SbEngineHandle engine);
 
 SB_API int32_t sb_enumerate_devices(SbEngineHandle engine, SbDeviceInfo* out_devices, int32_t max_count);
+SB_API int32_t sb_probe_device_capabilities(SbEngineHandle engine, const char* device_id, SbDeviceCapabilities* out_caps);
 SB_API int32_t sb_set_output_device(SbEngineHandle engine, const char* device_id);
 SB_API int32_t sb_set_output_mode(SbEngineHandle engine, int32_t mode, int32_t bit_perfect_requested);
 SB_API void sb_set_dsp_settings(SbEngineHandle engine, const SbDspSettings* settings);

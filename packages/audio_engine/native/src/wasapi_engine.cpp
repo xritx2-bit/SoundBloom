@@ -48,21 +48,45 @@ int32_t detect_transport(IMMDevice* device) {
   if (FAILED(device->OpenPropertyStore(STGM_READ, &props)) || !props) {
     return SB_TRANSPORT_OTHER;
   }
-  PROPVARIANT var;
-  PropVariantInit(&var);
-  int32_t transport = SB_TRANSPORT_BUILTIN;
-  if (SUCCEEDED(props->GetValue(PKEY_Device_EnumeratorName, &var)) && var.vt == VT_LPWSTR && var.pwszVal) {
-    std::wstring en(var.pwszVal);
-    if (en.find(L"USB") != std::wstring::npos) {
-      transport = SB_TRANSPORT_USB_DAC;
-    } else if (en.find(L"BTHENUM") != std::wstring::npos || en.find(L"BTH") != std::wstring::npos) {
-      transport = SB_TRANSPORT_BLUETOOTH;
-    } else if (en.find(L"HDAUDIO") != std::wstring::npos) {
-      transport = SB_TRANSPORT_BUILTIN;
+  auto check_key = [&](const PROPERTYKEY& key, std::wstring& out) {
+    PROPVARIANT var;
+    PropVariantInit(&var);
+    if (SUCCEEDED(props->GetValue(key, &var)) && var.vt == VT_LPWSTR && var.pwszVal) {
+      out = var.pwszVal;
     }
+    PropVariantClear(&var);
+  };
+
+  std::wstring enumerator_name;
+  std::wstring friendly_name;
+  std::wstring dev_desc;
+  check_key(PKEY_Device_EnumeratorName, enumerator_name);
+  check_key(PKEY_Device_FriendlyName, friendly_name);
+  check_key(PKEY_Device_DeviceDesc, dev_desc);
+
+  auto contains_ci = [](const std::wstring& haystack, const wchar_t* needle) {
+    std::wstring lower = haystack;
+    for (auto& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+    return lower.find(needle) != std::wstring::npos;
+  };
+
+  if (contains_ci(enumerator_name, L"usb") ||
+      contains_ci(friendly_name, L"usb") ||
+      contains_ci(friendly_name, L"dac") ||
+      contains_ci(dev_desc, L"usb")) {
+    return SB_TRANSPORT_USB_DAC;
   }
-  PropVariantClear(&var);
-  return transport;
+  if (contains_ci(enumerator_name, L"bthenum") ||
+      contains_ci(enumerator_name, L"bth") ||
+      contains_ci(friendly_name, L"bluetooth")) {
+    return SB_TRANSPORT_BLUETOOTH;
+  }
+  if (contains_ci(enumerator_name, L"hdaudio") ||
+      contains_ci(friendly_name, L"realtek") ||
+      contains_ci(friendly_name, L"speaker")) {
+    return SB_TRANSPORT_BUILTIN;
+  }
+  return SB_TRANSPORT_OTHER;
 }
 
 std::string get_device_friendly_name(IMMDevice* device) {
@@ -203,14 +227,95 @@ int32_t WasapiEngine::enumerate_devices(SbDeviceInfo* out_devices, int32_t max_c
 
     Microsoft::WRL::ComPtr<IAudioClient> client;
     if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)) && client) {
-      auto test_fmt = make_pcm_format(44100, 2, 16, false);
-      HRESULT hr = client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &test_fmt.Format, nullptr);
-      info.supports_exclusive = (hr == S_OK) ? 1 : 0;
+      bool any_excl = false;
+      for (uint32_t sr : {44100u, 48000u, 96000u}) {
+        for (uint16_t bd : {uint16_t(16), uint16_t(24), uint16_t(32)}) {
+          auto test_fmt = make_pcm_format(sr, 2, bd, false);
+          if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &test_fmt.Format, nullptr) == S_OK) {
+            any_excl = true;
+            break;
+          }
+        }
+        if (any_excl) break;
+      }
+      info.supports_exclusive = any_excl ? 1 : 0;
     }
 
     out_devices[written++] = info;
   }
   return written;
+}
+
+int32_t WasapiEngine::probe_device_capabilities(const char* device_id, SbDeviceCapabilities* out_caps) {
+  if (!out_caps) return -1;
+  std::memset(out_caps, 0, sizeof(*out_caps));
+
+  Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                              IID_PPV_ARGS(&enumerator))) ||
+      !enumerator) {
+    return -1;
+  }
+
+  Microsoft::WRL::ComPtr<IMMDevice> dev;
+  if (device_id && device_id[0] != '\0') {
+    const std::wstring wid = utf8_to_wide(device_id);
+    if (FAILED(enumerator->GetDevice(wid.c_str(), &dev))) {
+      return -1;
+    }
+  } else {
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev))) {
+      return -1;
+    }
+  }
+  if (!dev) return -1;
+
+  LPWSTR wid = nullptr;
+  std::string resolved_id;
+  if (SUCCEEDED(dev->GetId(&wid)) && wid) {
+    resolved_id = wide_to_utf8(wid);
+    CoTaskMemFree(wid);
+  }
+  copy_cstr(out_caps->id, sizeof(out_caps->id), resolved_id);
+  copy_cstr(out_caps->name, sizeof(out_caps->name), get_device_friendly_name(dev.Get()));
+  out_caps->transport_type = detect_transport(dev.Get());
+
+  Microsoft::WRL::ComPtr<IAudioClient> client;
+  if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)) || !client) {
+    return -1;
+  }
+
+  WAVEFORMATEX* mix_fmt = nullptr;
+  if (SUCCEEDED(client->GetMixFormat(&mix_fmt)) && mix_fmt) {
+    out_caps->shared_mix_sample_rate_hz = static_cast<int32_t>(mix_fmt->nSamplesPerSec);
+    out_caps->shared_mix_bit_depth = static_cast<int32_t>(mix_fmt->wBitsPerSample);
+    CoTaskMemFree(mix_fmt);
+  }
+
+  constexpr uint32_t kProbeRates[] = {44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
+  constexpr uint16_t kProbeBits[] = {16, 24, 32};
+
+  bool bit_found[3] = {false, false, false};
+  for (uint32_t sr : kProbeRates) {
+    bool rate_ok = false;
+    for (int bi = 0; bi < 3; ++bi) {
+      auto fmt = make_pcm_format(sr, 2, kProbeBits[bi], false);
+      if (client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &fmt.Format, nullptr) == S_OK) {
+        rate_ok = true;
+        bit_found[bi] = true;
+        out_caps->exclusive_supported = 1;
+      }
+    }
+    if (rate_ok && out_caps->supported_rate_count < 8) {
+      out_caps->supported_rates_hz[out_caps->supported_rate_count++] = static_cast<int32_t>(sr);
+    }
+  }
+  for (int bi = 0; bi < 3; ++bi) {
+    if (bit_found[bi] && out_caps->supported_bit_depth_count < 4) {
+      out_caps->supported_bit_depths[out_caps->supported_bit_depth_count++] = kProbeBits[bi];
+    }
+  }
+  return 0;
 }
 
 int32_t WasapiEngine::set_output_device(const char* device_id) {

@@ -129,6 +129,38 @@ final class SbEngineTelemetry extends Struct {
   external Array<Uint8> lastError;
 }
 
+final class SbDeviceCapabilities extends Struct {
+  @Array(256)
+  external Array<Uint8> id;
+
+  @Array(256)
+  external Array<Uint8> name;
+
+  @Int32()
+  external int transportType;
+
+  @Int32()
+  external int exclusiveSupported;
+
+  @Int32()
+  external int sharedMixSampleRateHz;
+
+  @Int32()
+  external int sharedMixBitDepth;
+
+  @Array(8)
+  external Array<Int32> supportedRatesHz;
+
+  @Int32()
+  external int supportedRateCount;
+
+  @Array(4)
+  external Array<Int32> supportedBitDepths;
+
+  @Int32()
+  external int supportedBitDepthCount;
+}
+
 typedef _CreateNative = Pointer<SbEngine> Function();
 typedef _CreateDart = Pointer<SbEngine> Function();
 typedef _DestroyNative = Void Function(Pointer<SbEngine>);
@@ -137,6 +169,10 @@ typedef _EnumDevicesNative = Int32 Function(
     Pointer<SbEngine>, Pointer<SbDeviceInfo>, Int32);
 typedef _EnumDevicesDart = int Function(
     Pointer<SbEngine>, Pointer<SbDeviceInfo>, int);
+typedef _ProbeCapsNative = Int32 Function(
+    Pointer<SbEngine>, Pointer<Utf8>, Pointer<SbDeviceCapabilities>);
+typedef _ProbeCapsDart = int Function(
+    Pointer<SbEngine>, Pointer<Utf8>, Pointer<SbDeviceCapabilities>);
 typedef _SetDeviceNative = Int32 Function(Pointer<SbEngine>, Pointer<Utf8>);
 typedef _SetDeviceDart = int Function(Pointer<SbEngine>, Pointer<Utf8>);
 typedef _SetModeNative = Int32 Function(Pointer<SbEngine>, Int32, Int32);
@@ -172,6 +208,8 @@ class NativeAudioLibrary {
             lib.lookupFunction<_DestroyNative, _DestroyDart>('sb_engine_destroy'),
         enumerateDevices = lib
             .lookupFunction<_EnumDevicesNative, _EnumDevicesDart>('sb_enumerate_devices'),
+        probeDeviceCapabilities = lib
+            .lookupFunction<_ProbeCapsNative, _ProbeCapsDart>('sb_probe_device_capabilities'),
         setOutputDevice = lib
             .lookupFunction<_SetDeviceNative, _SetDeviceDart>('sb_set_output_device'),
         setOutputMode =
@@ -198,6 +236,7 @@ class NativeAudioLibrary {
   final _CreateDart create;
   final _DestroyDart destroy;
   final _EnumDevicesDart enumerateDevices;
+  final _ProbeCapsDart probeDeviceCapabilities;
   final _SetDeviceDart setOutputDevice;
   final _SetModeDart setOutputMode;
   final _SetDspDart setDspSettings;

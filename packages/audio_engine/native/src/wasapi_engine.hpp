@@ -19,6 +19,7 @@ class WasapiEngine {
   ~WasapiEngine();
 
   int32_t enumerate_devices(SbDeviceInfo* out_devices, int32_t max_count);
+  int32_t probe_device_capabilities(const char* device_id, SbDeviceCapabilities* out_caps);
   int32_t set_output_device(const char* device_id);
   int32_t set_output_mode(int32_t mode, int32_t bit_perfect_requested);
   void set_dsp_settings(const SbDspSettings& settings);
