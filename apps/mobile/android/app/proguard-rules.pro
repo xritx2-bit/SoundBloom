@@ -1,0 +1,3 @@
+-keep class app.soundbloom.soundbloom_mobile.** { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**

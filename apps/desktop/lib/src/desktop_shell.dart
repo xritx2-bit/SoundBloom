@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:app_core/app_core.dart';
 import 'package:audio_studio/audio_studio.dart';
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
@@ -289,8 +292,6 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final theme = Theme.of(context);
-    final tokens = theme.extension<SoundBloomGlassTokens>()!;
     final dest = controller.destination;
 
     return LiquidGlassSurface(
@@ -316,128 +317,35 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
             onSaveTheme: controller.saveTheme,
             onDeleteTheme: controller.deleteTheme,
             onResetDefaults: controller.resetDefaultTheme,
+            workshopListings: controller.workshopListings,
+            workshopBusy: controller.workshopBusy,
+            workshopAuthEmail: controller.workshopAuthEmail,
+            workshopBackendUrl: controller.workshopBackendUrl,
+            workshopStatusMessage: controller.workshopStatusMessage,
+            onRefreshWorkshop: controller.refreshWorkshop,
+            onPublishToWorkshop: controller.publishActiveThemeToWorkshop,
+            onDownloadWorkshopTheme: controller.downloadWorkshopTheme,
+            onWorkshopLogin: controller.workshopLogin,
+            onWorkshopRegister: controller.workshopRegister,
+            onWorkshopLogout: controller.workshopLogout,
           ),
+        NavDestination.home => _HomeView(controller: controller),
         NavDestination.discover => _DiscoverView(controller: controller),
         NavDestination.playlists => _PlaylistsView(controller: controller),
+        NavDestination.downloads => _DownloadsView(controller: controller),
         NavDestination.history => _HistoryView(controller: controller),
+        NavDestination.search => _GlobalSearchView(
+            controller: controller,
+          ),
         NavDestination.library ||
-        NavDestination.search ||
         NavDestination.likedSongs =>
           _LibraryTracksView(
             controller: controller,
             folderController: _folderController,
             likedOnly: dest == NavDestination.likedSongs,
           ),
-        _ => Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(dest.label, style: theme.textTheme.headlineMedium),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: tokens.borderColor),
-                    ),
-                    child: Text(
-                      '${controller.tracks.length} tracks indexed',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                _subtitleFor(dest, controller.searchQuery),
-                style: theme.textTheme.bodyMedium,
-              ),
-              const SizedBox(height: 22),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final cols = constraints.maxWidth >= 760
-                        ? 3
-                        : (constraints.maxWidth >= 460 ? 2 : 1);
-                    return GridView.count(
-                      crossAxisCount: cols,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 14,
-                      childAspectRatio: 1.35,
-                      children: [
-                        LiquidGlassSurface(
-                          enableHoverLift: true,
-                          onTap: () => controller
-                              .selectDestination(NavDestination.library),
-                          child: _FeatureStatusCard(
-                            icon: TechnicalIconName.library,
-                            title: 'Local Music Library',
-                            description:
-                                '${controller.tracks.length} tracks in SQLite. Click to scan folders and play FLAC/ALAC/WAV.',
-                          ),
-                        ),
-                        LiquidGlassSurface(
-                          enableHoverLift: true,
-                          onTap: () => controller
-                              .selectDestination(NavDestination.settings),
-                          child: _FeatureStatusCard(
-                            icon: TechnicalIconName.dac,
-                            title: 'WASAPI & USB DAC',
-                            description: controller.isNativeAudioLoaded
-                                ? '${controller.outputDevices.length} Windows audio endpoints detected.'
-                                : 'Native WASAPI DLL ready to compile once VS Build Tools is installed.',
-                          ),
-                        ),
-                        LiquidGlassSurface(
-                          enableHoverLift: true,
-                          onTap: controller.toggleFullscreen,
-                          child: const _FeatureStatusCard(
-                            icon: TechnicalIconName.aurora,
-                            title: 'Immersive Fullscreen',
-                            description:
-                                'Press F11 or click here to preview the borderless immersive mode.',
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
       },
     );
-  }
-
-  String _subtitleFor(NavDestination dest, String query) {
-    if (dest == NavDestination.search && query.isNotEmpty) {
-      return 'Searching indexed library for "$query".';
-    }
-    return switch (dest) {
-      NavDestination.home =>
-        'Music in its purest form. Scan local FLAC/ALAC/WAV folders in Library or configure WASAPI in Settings.',
-      NavDestination.discover =>
-        'Authorized global catalogs and live lossless radio connect in Phase 10–11.',
-      NavDestination.search =>
-        'Type above to search local metadata across title, artist, album, and genre.',
-      NavDestination.library =>
-        'Background folder scanner and local SQLite index.',
-      NavDestination.likedSongs => 'Your favorited tracks.',
-      NavDestination.playlists =>
-        'Create, import, and export playlists across local sources.',
-      NavDestination.downloads => 'Offline cached tracks appear here.',
-      NavDestination.history => 'Listening history recorded in SQLite.',
-      NavDestination.audioStudio =>
-        '10-band Graphic EQ, Parametric EQ, AutoEQ IEM profiles, and frequency graph arrive in Phase 6.',
-      NavDestination.themeStudio =>
-        'Live glass blur, opacity, radius, Aurora palette, and lyric preset studio arrives in Phase 9.',
-      NavDestination.settings =>
-        'Configure WASAPI output, bit-perfect mode, appearance, and accessibility.',
-    };
   }
 }
 
@@ -592,62 +500,6 @@ class _LibraryTracksView extends StatelessWidget {
                     );
                   },
                 ),
-        ),
-      ],
-    );
-  }
-}
-
-class _FeatureStatusCard extends StatelessWidget {
-  const _FeatureStatusCard({
-    required this.icon,
-    required this.title,
-    required this.description,
-  });
-
-  final TechnicalIconName icon;
-  final String title;
-  final String description;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final tokens = theme.extension<SoundBloomGlassTokens>()!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            color: tokens.iceBlueAccent.withValues(alpha: 0.16),
-          ),
-          child: Center(
-            child: TechnicalIcon(icon, size: 18, color: tokens.iceBlueAccent),
-          ),
-        ),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                description,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-          ),
         ),
       ],
     );
@@ -830,6 +682,33 @@ class _SettingsView extends StatelessWidget {
                 child: const Text('Quit Cleanly'),
               ),
             ],
+          ),
+        ),
+        const Divider(height: 28),
+        ListTile(
+          title: const Text('Personal Media Server (OpenSubsonic / Navidrome)'),
+          subtitle: Text(
+            controller.openSubsonicUrl.isEmpty
+                ? 'Not configured'
+                : 'Connected: ${controller.openSubsonicUrl}',
+          ),
+          trailing: FilledButton.tonal(
+            onPressed: () {
+              showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Configure OpenSubsonic'),
+                  content: _OpenSubsonicSettingsSection(controller: controller),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              );
+            },
+            child: const Text('Configure'),
           ),
         ),
       ],
@@ -1027,6 +906,802 @@ class _HistoryView extends StatelessWidget {
                     return ListTile(
                       title: Text(track?.title ?? e.trackId),
                       subtitle: Text(track?.artist ?? 'Played track'),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _GlobalSearchView extends StatefulWidget {
+  const _GlobalSearchView({
+    required this.controller,
+  });
+
+  final SoundBloomShellController controller;
+
+  @override
+  State<_GlobalSearchView> createState() => _GlobalSearchViewState();
+}
+
+class _GlobalSearchViewState extends State<_GlobalSearchView> {
+  late final TextEditingController _queryController;
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _queryController = TextEditingController(
+      text: widget.controller.searchQuery,
+    );
+  }
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _submitSearch() {
+    final q = _queryController.text.trim();
+    widget.controller.updateSearchQuery(q);
+    widget.controller.runGlobalSearch(q);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    final localItems = widget.controller.filteredTracks;
+    final remoteItems =
+        widget.controller.remoteSearchResult?.tracks ?? const [];
+    final errors = widget.controller.remoteSearchResult?.providerErrors ??
+        const <String, String>{};
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text('Global Search', style: theme.textTheme.headlineMedium),
+            ),
+            if (widget.controller.isSearchingRemote)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _queryController,
+                focusNode: _focusNode,
+                onChanged: widget.controller.updateSearchQuery,
+                onSubmitted: (_) => _submitSearch(),
+                decoration: const InputDecoration(
+                  isDense: true,
+                  hintText: 'Search tracks, artists, radio stations, or OpenSubsonic...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilledButton(
+              onPressed: widget.controller.isSearchingRemote ? null : _submitSearch,
+              child: const Text('Search Global'),
+            ),
+          ],
+        ),
+        if (widget.controller.statusMessage != null) ...[
+          const SizedBox(height: 8),
+          Text(widget.controller.statusMessage!, style: theme.textTheme.bodySmall),
+        ],
+        if (errors.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Provider notes: ${errors.entries.map((e) => '${e.key}: ${e.value}').join(' | ')}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        const SizedBox(height: 14),
+        Expanded(
+          child: ListView(
+            children: [
+              Text(
+                'Local Library Matches (${localItems.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+              if (localItems.isEmpty)
+                Text('No matching local tracks.', style: theme.textTheme.bodySmall)
+              else
+                for (int i = 0; i < localItems.take(20).length; i++)
+                  ListTile(
+                    dense: true,
+                    title: Text(localItems[i].title),
+                    subtitle: Text(
+                      '${localItems[i].artist} • ${localItems[i].format.formattedSummary}',
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Add to queue',
+                      onPressed: () =>
+                          widget.controller.addToQueue(localItems[i]),
+                      icon: const TechnicalIcon(TechnicalIconName.queue, size: 16),
+                    ),
+                    onTap: () => widget.controller.playFromList(localItems, i),
+                  ),
+              const Divider(height: 24),
+              Text(
+                'Global Streaming & Radio (${remoteItems.length})',
+                style: theme.textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+              if (remoteItems.isEmpty)
+                Text(
+                  'Enter a query and press "Search Global" to search Audius, Radio Browser, and OpenSubsonic.',
+                  style: theme.textTheme.bodySmall,
+                )
+              else
+                for (int i = 0; i < remoteItems.length; i++)
+                  ListTile(
+                    dense: true,
+                    leading: TechnicalIcon(
+                      TechnicalIconName.play,
+                      size: 16,
+                      color: widget.controller.currentTrack?.id ==
+                              remoteItems[i].id
+                          ? tokens.iceBlueAccent
+                          : null,
+                    ),
+                    title: Text(remoteItems[i].title),
+                    subtitle: Text(
+                      '${remoteItems[i].artist} • ${remoteItems[i].providerId} • ${remoteItems[i].format.formattedSummary}',
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (remoteItems[i].providerId != 'radio_browser' &&
+                            remoteItems[i].duration > Duration.zero)
+                          IconButton(
+                            tooltip: 'Download for offline listening',
+                            onPressed: () => widget.controller
+                                .downloadTrackForOffline(remoteItems[i]),
+                            icon: const TechnicalIcon(
+                              TechnicalIconName.download,
+                              size: 16,
+                            ),
+                          ),
+                        IconButton(
+                          tooltip: 'Add to queue',
+                          onPressed: () =>
+                              widget.controller.addToQueue(remoteItems[i]),
+                          icon: const TechnicalIcon(
+                            TechnicalIconName.queue,
+                            size: 16,
+                          ),
+                        ),
+                      ],
+                    ),
+                    onTap: () => widget.controller.playFromList(remoteItems, i),
+                  ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _OpenSubsonicSettingsSection extends StatefulWidget {
+  const _OpenSubsonicSettingsSection({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  State<_OpenSubsonicSettingsSection> createState() =>
+      _OpenSubsonicSettingsSectionState();
+}
+
+class _OpenSubsonicSettingsSectionState
+    extends State<_OpenSubsonicSettingsSection> {
+  late final TextEditingController _urlCtrl;
+  late final TextEditingController _userCtrl;
+  final TextEditingController _passCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _urlCtrl = TextEditingController(text: widget.controller.openSubsonicUrl);
+    _userCtrl = TextEditingController(text: widget.controller.openSubsonicUser);
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Personal Media Server (OpenSubsonic / Navidrome)',
+            style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            SizedBox(
+              width: 260,
+              child: TextField(
+                controller: _urlCtrl,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  labelText: 'Server URL',
+                  hintText: 'https://music.example.com',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 160,
+              child: TextField(
+                controller: _userCtrl,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  labelText: 'Username',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 160,
+              child: TextField(
+                controller: _passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  labelText: 'Password',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            FilledButton.tonal(
+              onPressed: () => widget.controller.configureOpenSubsonic(
+                _urlCtrl.text,
+                _userCtrl.text,
+                _passCtrl.text,
+              ),
+              child: const Text('Save & Connect'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _HomeView extends StatelessWidget {
+  const _HomeView({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    final tracks = controller.tracks;
+    final mixes = controller.mixes;
+    final historyById = {for (final t in tracks) t.id: t};
+    final recentTracks = controller.historyEntries
+        .map((e) => historyById[e.trackId])
+        .whereType<Track>()
+        .toList(growable: false);
+
+    // Group distinct artists and albums from library + trending
+    final pool = <Track>[...tracks, ...controller.trendingTracks];
+    final artists = <String, List<Track>>{};
+    final albums = <String, List<Track>>{};
+    for (final t in pool) {
+      if (t.artist.trim().isNotEmpty && t.artist != 'Unknown Artist') {
+        artists.putIfAbsent(t.artist, () => <Track>[]).add(t);
+      }
+      if (t.album.trim().isNotEmpty && t.album != 'Unknown Album') {
+        albums.putIfAbsent('${t.album}::${t.artist}', () => <Track>[]).add(t);
+      }
+    }
+    final recentlyAdded = tracks.reversed.take(10).toList(growable: false);
+    final playlists = controller.playlists;
+
+    return ListView(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Home', style: theme.textTheme.headlineMedium),
+                  Text(
+                    'Music in its purest form — your library, mixes, and global discovery.',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonal(
+                  onPressed: () =>
+                      controller.selectDestination(NavDestination.search),
+                  child: const Text('Search Music'),
+                ),
+                OutlinedButton(
+                  onPressed: controller.toggleFullscreen,
+                  child: const Text('Immersive Mode'),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+
+        if (recentTracks.isNotEmpty) ...[
+          Text('Recently Played', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          _ArtworkTrackStrip(
+            tracks: recentTracks.take(12).toList(growable: false),
+            controller: controller,
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        if (mixes.isNotEmpty) ...[
+          Text('Made For You', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              for (final mix in mixes)
+                SizedBox(
+                  width: 240,
+                  child: LiquidGlassSurface(
+                    enableHoverLift: true,
+                    padding: const EdgeInsets.all(14),
+                    onTap: mix.tracks.isEmpty
+                        ? null
+                        : () => controller.playFromList(mix.tracks, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(mix.title, style: theme.textTheme.titleMedium),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${mix.tracks.length} songs • ${mix.subtitle}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        Row(
+          children: [
+            Expanded(
+              child: Text('Trending Music', style: theme.textTheme.titleLarge),
+            ),
+            if (controller.isLoadingTrending)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final tag in const ['Global', 'Hindi', 'Punjabi', 'Tamil', 'Lo-Fi'])
+              ChoiceChip(
+                label: Text(tag),
+                selected: controller.trendingTag == tag,
+                onSelected: (_) => controller.loadGlobalTrending(tag: tag),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (controller.trendingTracks.isEmpty)
+          Text(
+            'Select a region or genre chip above to load live trending tracks and stations.',
+            style: theme.textTheme.bodySmall,
+          )
+        else
+          _ArtworkTrackStrip(
+            tracks: controller.trendingTracks.take(12).toList(growable: false),
+            controller: controller,
+          ),
+        const SizedBox(height: 18),
+
+        if (recentlyAdded.isNotEmpty) ...[
+          Text('Recently Added', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          _ArtworkTrackStrip(tracks: recentlyAdded, controller: controller),
+          const SizedBox(height: 18),
+        ],
+
+        if (artists.isNotEmpty) ...[
+          Text('Favorite Artists', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final entry in artists.entries.take(12))
+                ActionChip(
+                  avatar: const Icon(Icons.person_outline, size: 16),
+                  label: Text('${entry.key} (${entry.value.length})'),
+                  onPressed: () =>
+                      _showArtistDialog(context, controller, entry.key, entry.value),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        if (albums.isNotEmpty) ...[
+          Text('Recommended Albums', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              for (final entry in albums.entries.take(10))
+                _AlbumCard(
+                  albumName: entry.value.first.album,
+                  artistName: entry.value.first.artist,
+                  artworkUri: entry.value.first.artworkUri,
+                  trackCount: entry.value.length,
+                  borderColor: tokens.borderColor,
+                  onTap: () => _showAlbumDialog(
+                    context,
+                    controller,
+                    entry.value.first.album,
+                    entry.value.first.artist,
+                    entry.value,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ],
+
+        if (playlists.isNotEmpty) ...[
+          Text('Your Playlists', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final pl in playlists)
+                ActionChip(
+                  label: Text('${pl.name} (${pl.trackIds.length})'),
+                  onPressed: () =>
+                      controller.selectDestination(NavDestination.playlists),
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ArtworkTrackStrip extends StatelessWidget {
+  const _ArtworkTrackStrip({
+    required this.tracks,
+    required this.controller,
+  });
+
+  final List<Track> tracks;
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
+    return SizedBox(
+      height: 168,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: tracks.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (context, i) {
+          final t = tracks[i];
+          final art = t.artworkUri;
+          return SizedBox(
+            width: 152,
+            child: LiquidGlassSurface(
+              enableHoverLift: true,
+              padding: const EdgeInsets.all(10),
+              onTap: () => controller.playFromList(tracks, i),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Container(
+                      width: double.infinity,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: tokens.borderColor),
+                      ),
+                      child: _TrackArtworkImage(artworkUri: art),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    t.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(fontSize: 13),
+                  ),
+                  Text(
+                    t.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _AlbumCard extends StatelessWidget {
+  const _AlbumCard({
+    required this.albumName,
+    required this.artistName,
+    required this.artworkUri,
+    required this.trackCount,
+    required this.borderColor,
+    required this.onTap,
+  });
+
+  final String albumName;
+  final String artistName;
+  final String? artworkUri;
+  final int trackCount;
+  final Color borderColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      width: 170,
+      height: 186,
+      child: LiquidGlassSurface(
+        enableHoverLift: true,
+        padding: const EdgeInsets.all(10),
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Container(
+                width: double.infinity,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: borderColor),
+                ),
+                child: _TrackArtworkImage(artworkUri: artworkUri),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              albumName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(fontSize: 13),
+            ),
+            Text(
+              '$artistName • $trackCount tracks',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackArtworkImage extends StatelessWidget {
+  const _TrackArtworkImage({required this.artworkUri});
+  final String? artworkUri;
+
+  @override
+  Widget build(BuildContext context) {
+    final art = artworkUri;
+    if (art != null && art.startsWith('https://')) {
+      return Image.network(
+        art,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) =>
+            const Center(child: SoundBloomBrandMark(size: 36)),
+      );
+    }
+    if (art != null && File(art).existsSync()) {
+      return Image.file(File(art), fit: BoxFit.cover);
+    }
+    return const Center(child: SoundBloomBrandMark(size: 36));
+  }
+}
+
+void _showArtistDialog(
+  BuildContext context,
+  SoundBloomShellController controller,
+  String artist,
+  List<Track> artistTracks,
+) {
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(artist),
+      content: SizedBox(
+        width: 480,
+        height: 360,
+        child: ListView.builder(
+          itemCount: artistTracks.length,
+          itemBuilder: (_, i) {
+            final t = artistTracks[i];
+            return ListTile(
+              title: Text(t.title),
+              subtitle: Text('${t.album} • ${t.format.formattedSummary}'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                controller.playFromList(artistTracks, i);
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.of(ctx).pop();
+            controller.playFromList(artistTracks, 0);
+          },
+          child: const Text('Play All'),
+        ),
+      ],
+    ),
+  );
+}
+
+void _showAlbumDialog(
+  BuildContext context,
+  SoundBloomShellController controller,
+  String album,
+  String artist,
+  List<Track> albumTracks,
+) {
+  showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('$album — $artist'),
+      content: SizedBox(
+        width: 480,
+        height: 360,
+        child: ListView.builder(
+          itemCount: albumTracks.length,
+          itemBuilder: (_, i) {
+            final t = albumTracks[i];
+            return ListTile(
+              leading: Text('${t.trackNumber ?? i + 1}'),
+              title: Text(t.title),
+              subtitle: Text(t.format.formattedSummary),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                controller.playFromList(albumTracks, i);
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Close'),
+        ),
+        FilledButton(
+          onPressed: () {
+            Navigator.of(ctx).pop();
+            controller.playFromList(albumTracks, 0);
+          },
+          child: const Text('Play Album'),
+        ),
+      ],
+    ),
+  );
+}
+
+class _DownloadsView extends StatelessWidget {
+  const _DownloadsView({required this.controller});
+  final SoundBloomShellController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final items = controller.offlineTracks;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Downloads', style: theme.textTheme.headlineMedium),
+        const SizedBox(height: 6),
+        Text(
+          'Authorized tracks saved for offline listening without an internet connection.',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: items.isEmpty
+              ? const Center(
+                  child: Text(
+                    'No offline downloads yet. Search global tracks and click Download.',
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: items.length,
+                  itemBuilder: (_, i) {
+                    final t = items[i];
+                    return ListTile(
+                      leading: const TechnicalIcon(TechnicalIconName.play, size: 18),
+                      title: Text(t.title),
+                      subtitle: Text('${t.artist} • ${t.format.formattedSummary}'),
+                      trailing: IconButton(
+                        tooltip: 'Remove download',
+                        onPressed: () => controller.removeOfflineTrack(t),
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                      ),
+                      onTap: () => controller.playFromList(items, i),
                     );
                   },
                 ),

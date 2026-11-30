@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:playback_state/playback_state.dart';
@@ -5,8 +7,11 @@ import 'package:playback_state/playback_state.dart';
 import 'src/desktop_shell.dart';
 import 'src/shell_state.dart';
 
-void main() {
-  runApp(const SoundBloomApp());
+void main(List<String> args) {
+  final audioArgs = args
+      .where((a) => !a.startsWith('-') && File(a).existsSync())
+      .toList(growable: false);
+  runApp(SoundBloomApp(initialAudioPaths: audioArgs));
 }
 
 /// Root SoundBloom desktop application.
@@ -15,10 +20,12 @@ class SoundBloomApp extends StatefulWidget {
     super.key,
     this.inMemoryStorage = false,
     this.backgroundAdapter,
+    this.initialAudioPaths = const <String>[],
   });
 
   final bool inMemoryStorage;
   final PlatformBackgroundAdapter? backgroundAdapter;
+  final List<String> initialAudioPaths;
 
   @override
   State<SoundBloomApp> createState() => _SoundBloomAppState();
@@ -29,6 +36,7 @@ class _SoundBloomAppState extends State<SoundBloomApp> {
       SoundBloomShellController(
     inMemoryStorage: widget.inMemoryStorage,
     backgroundAdapter: widget.backgroundAdapter,
+    initialAudioPaths: widget.initialAudioPaths,
   );
   bool _lastSuspended = false;
 

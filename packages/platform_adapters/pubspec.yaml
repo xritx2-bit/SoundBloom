@@ -1,0 +1,16 @@
+name: platform_adapters
+description: Cross-platform OS capability and background media session adapters for SoundBloom (Windows, Android, iOS).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  app_core:
+    path: ../../packages/app_core
+  playback_state:
+    path: ../../packages/playback_state
+
+dev_dependencies:
+  test: ^1.25.0

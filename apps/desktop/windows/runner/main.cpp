@@ -12,6 +12,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
                              LOAD_LIBRARY_SEARCH_SYSTEM32);
 
+  // Named mutex lets the installer/uninstaller detect running instances cleanly.
+  HANDLE instance_mutex =
+      ::CreateMutexW(nullptr, FALSE, L"SoundBloomSingleInstanceMutex");
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -44,5 +48,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  if (instance_mutex) {
+    ::CloseHandle(instance_mutex);
+  }
   return EXIT_SUCCESS;
 }

@@ -54,7 +54,8 @@ class SoundBloomShellController extends ChangeNotifier
   SoundBloomShellController({
     bool inMemoryStorage = false,
     PlatformBackgroundAdapter? backgroundAdapter,
-  }) {
+    List<String> initialAudioPaths = const <String>[],
+  }) : _inMemoryStorage = inMemoryStorage {
     _database = inMemoryStorage
         ? SoundBloomDatabase.openInMemory()
         : SoundBloomDatabase.openFile(_defaultDatabasePath());
@@ -80,6 +81,9 @@ class SoundBloomShellController extends ChangeNotifier
         LocalCatalogProvider(_database),
         RadioBrowserProvider(),
         AudiusCatalogProvider(),
+        InternetArchiveCatalogProvider(),
+        if (_jamendoClientId.isNotEmpty)
+          JamendoCatalogProvider(clientId: _jamendoClientId),
       ],
       database: _database,
     );
@@ -102,6 +106,15 @@ class SoundBloomShellController extends ChangeNotifier
       onWindowStateChanged: (_) => notifyListeners(),
       onExitRequested: _prepareCleanExit,
     ));
+
+    if (initialAudioPaths.isNotEmpty) {
+      unawaited(_openInitialAudioFile(initialAudioPaths.first));
+    }
+
+    if (!inMemoryStorage) {
+      unawaited(_autoDiscoverStandardMusicFolders());
+      unawaited(loadGlobalTrending());
+    }
 
     _clockSub = _clock.stream.listen((_) {
       if (isVisualRenderingSuspended) {
@@ -128,16 +141,24 @@ class SoundBloomShellController extends ChangeNotifier
     });
   }
 
+  static const String _jamendoClientId =
+      String.fromEnvironment('JAMENDO_CLIENT_ID');
+  final bool _inMemoryStorage;
+  final LrclibLyricsClient _lyricsLookup = const LrclibLyricsClient();
+
   late final SoundBloomDatabase _database;
   late final AuthoritativePlaybackClock _clock;
   late final PlaybackQueueManager _queueManager;
   late final AudioEngineController _audioEngine;
   late final BackgroundSessionCoordinator _background;
   late final LocalLibraryScanner _scanner;
-  late final DiscoveryEngine _discovery;
+  late DiscoveryEngine _discovery;
   final AudioAnalyzer _analyzer = AudioAnalyzer(fftSize: 512);
   StreamSubscription<PlaybackClockSnapshot>? _clockSub;
   StreamSubscription<void>? _queueSub;
+  final List<StreamSubscription<FileSystemEvent>> _folderWatchers =
+      <StreamSubscription<FileSystemEvent>>[];
+  Timer? _rescanDebounce;
   bool _observerRegistered = false;
   bool _appLifecycleHidden = false;
   bool _disposed = false;
@@ -181,6 +202,16 @@ class SoundBloomShellController extends ChangeNotifier
     SoundBloomThemeConfig.defaultDark,
     SoundBloomThemeConfig.defaultLight,
   ];
+  List<WorkshopThemeListing> _workshopListings = const <WorkshopThemeListing>[];
+  bool _workshopBusy = false;
+  SoundBloomAuthSession? _workshopAuth;
+  String _workshopBackendUrl = 'http://127.0.0.1:8000';
+  String? _workshopStatusMessage;
+  String _openSubsonicUrl = '';
+  String _openSubsonicUser = '';
+  List<Track> _trendingTracks = const <Track>[];
+  bool _isLoadingTrending = false;
+  String _trendingTag = 'Global';
 
   static String _defaultDatabasePath() {
     final appData =
@@ -264,6 +295,21 @@ class SoundBloomShellController extends ChangeNotifier
   List<SoundBloomThemeConfig> get savedThemes => List.unmodifiable(_savedThemes);
   List<DiscoveryMix> get mixes => _discovery.buildLibraryMixes();
   UnifiedSearchResult? get remoteSearchResult => _remoteSearchResult;
+  List<WorkshopThemeListing> get workshopListings => _workshopListings;
+  bool get workshopBusy => _workshopBusy;
+  String? get workshopAuthEmail => _workshopAuth?.email;
+  String get workshopBackendUrl => _workshopBackendUrl;
+  String? get workshopStatusMessage => _workshopStatusMessage;
+  String get openSubsonicUrl => _openSubsonicUrl;
+  String get openSubsonicUser => _openSubsonicUser;
+  List<Track> get trendingTracks => _trendingTracks;
+  bool get isLoadingTrending => _isLoadingTrending;
+  String get trendingTag => _trendingTag;
+  List<Track> get offlineTracks => _tracks
+      .where((t) =>
+          t.providerId == 'offline' ||
+          (t.sourceUri?.contains('offline_downloads') ?? false))
+      .toList(growable: false);
 
   List<Track> get filteredTracks {
     if (_searchQuery.trim().isEmpty) return _tracks;
@@ -582,6 +628,26 @@ class SoundBloomShellController extends ChangeNotifier
       lines: <LyricLine>[],
       precision: LyricSyncPrecision.unsynced,
     );
+    final track = currentTrack;
+    if (!_inMemoryStorage && track != null && track.providerId != 'radio_browser') {
+      unawaited(_fetchRemoteLyricsForTrack(track));
+    }
+  }
+
+  Future<void> _fetchRemoteLyricsForTrack(Track track) async {
+    final fetched = await _lyricsLookup.fetchLyrics(
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: track.duration,
+    );
+    if (fetched != null &&
+        !_disposed &&
+        currentTrack?.id == track.id &&
+        fetched.lines.isNotEmpty) {
+      _currentLyrics = fetched;
+      notifyListeners();
+    }
   }
 
   Future<void> setMinimizeToTray(bool value) async {
@@ -664,6 +730,361 @@ class SoundBloomShellController extends ChangeNotifier
     unawaited(_background.publishCurrentSession(force: true));
   }
 
+  static bool _isLocalDevUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return false;
+    final h = uri.host.toLowerCase();
+    return h == 'localhost' || h == '127.0.0.1' || h == '::1';
+  }
+
+  void configureOpenSubsonic(String url, String username, String password) {
+    _openSubsonicUrl = url.trim();
+    _openSubsonicUser = username.trim();
+    final providers = <MusicCatalogProvider>[
+      LocalCatalogProvider(_database),
+      RadioBrowserProvider(),
+      AudiusCatalogProvider(),
+      InternetArchiveCatalogProvider(),
+      if (_jamendoClientId.isNotEmpty)
+        JamendoCatalogProvider(clientId: _jamendoClientId),
+      if (_openSubsonicUrl.isNotEmpty && _openSubsonicUser.isNotEmpty)
+        OpenSubsonicProvider(
+          serverUrl: _openSubsonicUrl,
+          username: _openSubsonicUser,
+          password: password,
+        ),
+    ];
+    _discovery = DiscoveryEngine(providers: providers, database: _database);
+    _statusMessage = _openSubsonicUrl.isNotEmpty
+        ? 'Connected OpenSubsonic server: $_openSubsonicUrl'
+        : 'OpenSubsonic server disconnected.';
+    notifyListeners();
+  }
+
+  Future<void> refreshWorkshop(String backendUrl) async {
+    _workshopBackendUrl = backendUrl.trim();
+    _workshopBusy = true;
+    _workshopStatusMessage = null;
+    notifyListeners();
+    try {
+      final repo = SoundBloomWorkshopRepository(
+        endpointBaseUrl: _workshopBackendUrl,
+      );
+      _workshopListings = await repo.fetchWorkshopThemes(
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      _workshopStatusMessage =
+          'Loaded ${_workshopListings.length} validated community theme(s).';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Workshop fetch failed: ${PrivacySafeLogger.redact(e.toString())}';
+    } finally {
+      _workshopBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> publishActiveThemeToWorkshop(String backendUrl) async {
+    final auth = _workshopAuth;
+    if (auth == null) {
+      _workshopStatusMessage = 'Sign in before publishing to the Workshop.';
+      notifyListeners();
+      return;
+    }
+    _workshopBackendUrl = backendUrl.trim();
+    _workshopBusy = true;
+    notifyListeners();
+    try {
+      final repo = SoundBloomWorkshopRepository(
+        endpointBaseUrl: _workshopBackendUrl,
+      );
+      final published = await repo.publishToWorkshop(
+        _activeTheme,
+        authToken: auth.accessToken,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      _workshopListings = [published, ..._workshopListings];
+      _workshopStatusMessage = 'Published "${published.name}" to Workshop.';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Publish failed: ${PrivacySafeLogger.redact(e.toString())}';
+    } finally {
+      _workshopBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> downloadWorkshopTheme(String backendUrl, String themeId) async {
+    _workshopBackendUrl = backendUrl.trim();
+    _workshopBusy = true;
+    notifyListeners();
+    try {
+      final repo = SoundBloomWorkshopRepository(
+        endpointBaseUrl: _workshopBackendUrl,
+      );
+      final result = await repo.downloadTheme(
+        themeId,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      saveTheme(result.config);
+      applyTheme(result.config);
+      _workshopListings = _workshopListings
+          .map((item) => item.id == themeId ? result.listing : item)
+          .toList(growable: false);
+      _workshopStatusMessage =
+          'Downloaded & applied "${result.config.name}".';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Download failed: ${PrivacySafeLogger.redact(e.toString())}';
+    } finally {
+      _workshopBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> workshopLogin(
+    String backendUrl,
+    String email,
+    String password,
+    String? mfaCode,
+  ) async {
+    _workshopBackendUrl = backendUrl.trim();
+    _workshopBusy = true;
+    notifyListeners();
+    try {
+      final auth = SoundBloomAuthClient(endpointBaseUrl: _workshopBackendUrl);
+      _workshopAuth = await auth.login(
+        email: email,
+        password: password,
+        mfaCode: mfaCode,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      _workshopStatusMessage = 'Signed in as ${_workshopAuth!.email}.';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Sign in failed: ${PrivacySafeLogger.redact(e.toString())}';
+    } finally {
+      _workshopBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> workshopRegister(
+    String backendUrl,
+    String email,
+    String password,
+    String displayName,
+  ) async {
+    _workshopBackendUrl = backendUrl.trim();
+    _workshopBusy = true;
+    notifyListeners();
+    try {
+      final auth = SoundBloomAuthClient(endpointBaseUrl: _workshopBackendUrl);
+      final devToken = await auth.register(
+        email: email,
+        password: password,
+        displayName: displayName.isEmpty ? 'SoundBloom Listener' : displayName,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      if (devToken.isNotEmpty) {
+        await auth.verifyEmail(
+          token: devToken,
+          allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+        );
+        _workshopStatusMessage =
+            'Account registered & verified. You can now Sign In.';
+      } else {
+        _workshopStatusMessage =
+            'Registration submitted. Check your email to verify.';
+      }
+    } catch (e) {
+      _workshopStatusMessage =
+          'Registration failed: ${PrivacySafeLogger.redact(e.toString())}';
+    } finally {
+      _workshopBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _autoDiscoverStandardMusicFolders() async {
+    if (_disposed || _inMemoryStorage) return;
+    final candidates = <String>{
+      ..._database.getWatchedFolders(),
+    };
+    final userProfile = Platform.environment['USERPROFILE'];
+    if (userProfile != null && userProfile.isNotEmpty) {
+      final musicDir = p.join(userProfile, 'Music');
+      if (Directory(musicDir).existsSync()) {
+        candidates.add(musicDir);
+      }
+    }
+    if (candidates.isEmpty) return;
+
+    try {
+      await _scanner.scanFolders(
+        candidates.toList(growable: false),
+        excludeDevTestMedia: true,
+      );
+      if (!_disposed) {
+        _tracks = _database.getAllTracks();
+        notifyListeners();
+        _startWatchingMusicFolders(candidates);
+      }
+    } catch (_) {}
+  }
+
+  void _startWatchingMusicFolders(Set<String> folders) {
+    for (final sub in _folderWatchers) {
+      unawaited(sub.cancel());
+    }
+    _folderWatchers.clear();
+    for (final path in folders) {
+      final dir = Directory(path);
+      if (!dir.existsSync()) continue;
+      try {
+        final sub = dir.watch(recursive: true).listen((event) {
+          if (event.path.toLowerCase().contains('test-media')) return;
+          _rescanDebounce?.cancel();
+          _rescanDebounce = Timer(const Duration(seconds: 2), () {
+            if (!_disposed && !_isScanning) {
+              unawaited(_autoDiscoverStandardMusicFolders());
+            }
+          });
+        });
+        _folderWatchers.add(sub);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> loadGlobalTrending({String tag = 'Global'}) async {
+    if (_inMemoryStorage || _disposed) return;
+    _trendingTag = tag;
+    _isLoadingTrending = true;
+    notifyListeners();
+    try {
+      final langOrTag = tag == 'Global' ? null : tag.toLowerCase();
+      final results = <Track>[];
+      final audius = AudiusCatalogProvider();
+      final ia = InternetArchiveCatalogProvider();
+      final radio = RadioBrowserProvider();
+
+      if (langOrTag == null || langOrTag == 'lofi' || langOrTag == 'english') {
+        results.addAll(await audius.fetchTrending(limit: 12));
+        results.addAll(await ia.fetchTrending(limit: 6));
+      } else {
+        // Regional Indian & genre-filtered search across authorized global providers
+        final audiusRes = await audius.search(tag, limit: 10);
+        results.addAll(audiusRes.tracks);
+        final radioStations =
+            await radio.fetchTrending(languageOrTag: langOrTag, limit: 8);
+        results.addAll(radioStations);
+      }
+      if (!_disposed) {
+        _trendingTracks = results;
+      }
+    } catch (_) {
+    } finally {
+      if (!_disposed) {
+        _isLoadingTrending = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> downloadTrackForOffline(Track track) async {
+    final uri = track.sourceUri;
+    if (uri == null ||
+        (!uri.startsWith('http://') && !uri.startsWith('https://'))) {
+      _statusMessage = 'Track is already stored locally.';
+      notifyListeners();
+      return;
+    }
+    if (track.providerId == 'radio_browser' || track.duration == Duration.zero) {
+      _statusMessage = 'Live broadcast radio cannot be saved as a finite file.';
+      notifyListeners();
+      return;
+    }
+
+    _statusMessage = 'Downloading "${track.title}" for offline listening...';
+    notifyListeners();
+    try {
+      final appData =
+          Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
+      final dlDir = Directory(p.join(appData, 'SoundBloom', 'offline_downloads'));
+      final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+      final res = await SoundBloomHttpHelper.downloadAudioToFile(
+        uri,
+        targetDir: dlDir,
+        baseFileName: safeId,
+        allowHttpStream: true,
+        allowLocalSelfHosted: track.providerId == 'opensubsonic',
+      );
+      final offlineTrack = Track(
+        id: 'offline:$safeId',
+        providerId: 'offline',
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        genre: track.genre,
+        duration: track.duration,
+        format: track.format,
+        sourceUri: res.filePath,
+        artworkUri: track.artworkUri,
+        isLiked: track.isLiked,
+      );
+      _database.upsertTracks([offlineTrack]);
+      _tracks = _database.getAllTracks();
+      _statusMessage = 'Saved "${track.title}" to Downloads.';
+    } catch (e) {
+      _statusMessage =
+          'Offline download failed: ${PrivacySafeLogger.redact(e.toString())}';
+    }
+    notifyListeners();
+  }
+
+  Future<void> removeOfflineTrack(Track track) async {
+    final uri = track.sourceUri;
+    if (uri != null && uri.contains('offline_downloads')) {
+      final f = File(uri);
+      if (await f.exists()) {
+        await f.delete();
+      }
+      _database.deleteMissingTracksByUris([uri]);
+      _tracks = _database.getAllTracks();
+      _statusMessage = 'Removed "${track.title}" from Downloads.';
+      notifyListeners();
+    }
+  }
+
+  void workshopLogout() {
+    _workshopAuth = null;
+    _workshopStatusMessage = 'Signed out of SoundBloom Workshop.';
+    notifyListeners();
+  }
+
+  Future<void> _openInitialAudioFile(String filePath) async {
+    const allowedExt = <String>{'.flac', '.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.aiff'};
+    final ext = p.extension(filePath).toLowerCase();
+    if (!allowedExt.contains(ext) || !File(filePath).existsSync()) return;
+
+    final track = Track(
+      id: 'cli:${filePath.hashCode}',
+      providerId: 'local',
+      title: p.basenameWithoutExtension(filePath),
+      artist: 'Local Audio File',
+      album: p.basename(p.dirname(filePath)),
+      duration: Duration.zero,
+      format: AudioFormat(
+        codec: ext.substring(1).toUpperCase(),
+        isLossless: ext == '.flac' || ext == '.wav' || ext == '.aiff',
+      ),
+      sourceUri: filePath,
+    );
+    _database.upsertTracks([track]);
+    _tracks = _database.getAllTracks();
+    await playFromList([track], 0);
+  }
+
   Future<void> _prepareCleanExit() async {
     _queueManager.persistSessionNow();
     if (_clock.isPlaying) {
@@ -679,6 +1100,11 @@ class SoundBloomShellController extends ChangeNotifier
       WidgetsBinding.instance.removeObserver(this);
       _observerRegistered = false;
     }
+    _rescanDebounce?.cancel();
+    for (final sub in _folderWatchers) {
+      unawaited(sub.cancel());
+    }
+    _folderWatchers.clear();
     _clockSub?.cancel();
     _queueSub?.cancel();
     _background.dispose();

@@ -397,3 +397,252 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
     }
   }
 }
+
+/// Authorized Internet Archive Audio & Live Music Archive provider
+/// supporting public-domain and Creative Commons full-track FLAC/MP3 streaming
+/// with no API key required and strict HTTPS/SSRF validation.
+class InternetArchiveCatalogProvider implements MusicCatalogProvider {
+  InternetArchiveCatalogProvider({this.baseUrl = 'https://archive.org'});
+
+  final String baseUrl;
+
+  @override
+  ProviderCapabilities get capabilities => const ProviderCapabilities(
+        providerId: 'internet_archive',
+        displayName: 'Internet Archive Audio',
+        supportsSearch: true,
+        supportsFullTrackPlayback: true,
+        supportsMetadata: true,
+        supportsArtwork: true,
+        supportsSeeking: true,
+        supportsLosslessStreaming: true,
+      );
+
+  @override
+  Future<ProviderSearchResults> search(String query, {int limit = 10}) async {
+    if (query.trim().isEmpty) {
+      return ProviderSearchResults(providerId: capabilities.providerId);
+    }
+    final safeLimit = limit.clamp(1, 20);
+    final escaped = query.trim().replaceAll('"', '');
+    final searchUrl =
+        '$baseUrl/advancedsearch.php?q=mediatype:(audio)+AND+title:("${Uri.encodeQueryComponent(escaped)}")'
+        '&fl[]=identifier,title,creator,downloads&rows=$safeLimit&output=json';
+    return _fetchItems(searchUrl);
+  }
+
+  @override
+  Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 10}) async {
+    final safeLimit = limit.clamp(1, 20);
+    final url =
+        '$baseUrl/advancedsearch.php?q=collection:(etree)+AND+mediatype:(audio)'
+        '&sort[]=downloads+desc&fl[]=identifier,title,creator,downloads&rows=$safeLimit&output=json';
+    final res = await _fetchItems(url);
+    return res.tracks;
+  }
+
+  Future<ProviderSearchResults> _fetchItems(String searchUrl) async {
+    try {
+      SoundBloomUrlSecurity.validateExternalUriSync(baseUrl);
+      final resp = await SoundBloomHttpHelper.fetchTextBounded(
+        searchUrl,
+        maxBytes: 1024 * 1024,
+      );
+      if (resp.statusCode != 200) {
+        return ProviderSearchResults(
+          providerId: capabilities.providerId,
+          error: 'Internet Archive HTTP ${resp.statusCode}',
+        );
+      }
+      final root = jsonDecode(resp.body) as Map<String, dynamic>;
+      final docs = ((root['response'] as Map<String, dynamic>?)?['docs']
+              as List<dynamic>?) ??
+          const <dynamic>[];
+
+      final tracks = <Track>[];
+      for (final doc in docs.whereType<Map<String, dynamic>>().take(6)) {
+        final id = '${doc['identifier'] ?? ''}'
+            .replaceAll(RegExp(r'[^a-zA-Z0-9_\-.]'), '');
+        if (id.isEmpty) continue;
+        final itemTrack = await _resolveFirstAudioTrack(
+          identifier: id,
+          fallbackTitle: '${doc['title'] ?? id}',
+          fallbackArtist: '${doc['creator'] ?? 'Internet Archive'}',
+        );
+        if (itemTrack != null) {
+          tracks.add(itemTrack);
+        }
+      }
+      return ProviderSearchResults(
+        providerId: capabilities.providerId,
+        tracks: tracks,
+      );
+    } catch (e) {
+      return ProviderSearchResults(
+        providerId: capabilities.providerId,
+        error: PrivacySafeLogger.redact(e.toString()),
+      );
+    }
+  }
+
+  Future<Track?> _resolveFirstAudioTrack({
+    required String identifier,
+    required String fallbackTitle,
+    required String fallbackArtist,
+  }) async {
+    try {
+      final metaResp = await SoundBloomHttpHelper.fetchTextBounded(
+        '$baseUrl/metadata/$identifier/files',
+        maxBytes: 1024 * 1024,
+      );
+      if (metaResp.statusCode != 200) return null;
+      final parsed = jsonDecode(metaResp.body) as Map<String, dynamic>;
+      final files = (parsed['result'] as List<dynamic>?) ?? const <dynamic>[];
+
+      Map<String, dynamic>? bestFlac;
+      Map<String, dynamic>? bestMp3;
+      for (final f in files.whereType<Map<String, dynamic>>()) {
+        final fmt = '${f['format'] ?? ''}'.toLowerCase();
+        final name = '${f['name'] ?? ''}';
+        if (name.isEmpty) continue;
+        if (bestFlac == null && fmt.contains('flac')) {
+          bestFlac = f;
+        } else if (bestMp3 == null &&
+            (fmt.contains('mp3') || name.toLowerCase().endsWith('.mp3'))) {
+          bestMp3 = f;
+        }
+      }
+      final chosen = bestFlac ?? bestMp3;
+      if (chosen == null) return null;
+
+      final fileName = '${chosen['name']}';
+      final encodedName =
+          fileName.split('/').map(Uri.encodeComponent).join('/');
+      final streamUri = _validatedOptionalMediaUrl(
+        '$baseUrl/download/$identifier/$encodedName',
+        allowHttpStream: false,
+      );
+      if (streamUri == null) return null;
+
+      final isFlac = bestFlac != null;
+      final durSec = double.tryParse('${chosen['length'] ?? '0'}') ?? 0.0;
+      return Track(
+        id: 'archive:$identifier:$fileName',
+        providerId: capabilities.providerId,
+        title: '${chosen['title'] ?? fallbackTitle}'.trim(),
+        artist: '${chosen['artist'] ?? fallbackArtist}'.trim(),
+        album: fallbackTitle.trim(),
+        duration: Duration(milliseconds: (durSec * 1000).round()),
+        format: AudioFormat(
+          codec: isFlac ? 'FLAC' : 'MP3',
+          isLossless: isFlac,
+          sampleRateHz: isFlac ? 44100 : null,
+          bitDepth: isFlac ? 16 : null,
+        ),
+        sourceUri: streamUri,
+        artworkUri: '$baseUrl/services/img/$identifier',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Authorized Creative Commons full-track streaming via Jamendo API v3.
+/// Requires a registered Jamendo developer `clientId` (`JAMENDO_CLIENT_ID`).
+class JamendoCatalogProvider implements MusicCatalogProvider {
+  JamendoCatalogProvider({
+    required this.clientId,
+    this.apiBase = 'https://api.jamendo.com',
+  });
+
+  final String clientId;
+  final String apiBase;
+
+  @override
+  ProviderCapabilities get capabilities => const ProviderCapabilities(
+        providerId: 'jamendo',
+        displayName: 'Jamendo Creative Commons',
+        supportsSearch: true,
+        supportsFullTrackPlayback: true,
+        supportsMetadata: true,
+        supportsArtwork: true,
+        supportsSeeking: true,
+        supportsLosslessStreaming: true,
+      );
+
+  @override
+  Future<ProviderSearchResults> search(String query, {int limit = 25}) async {
+    if (clientId.trim().isEmpty || query.trim().isEmpty) {
+      return ProviderSearchResults(providerId: capabilities.providerId);
+    }
+    final safeLimit = limit.clamp(1, 50);
+    final url =
+        '$apiBase/v3.0/tracks/?client_id=${Uri.encodeQueryComponent(clientId)}'
+        '&format=json&limit=$safeLimit&namesearch=${Uri.encodeQueryComponent(query)}'
+        '&audioformat=flac';
+    return _fetch(url);
+  }
+
+  @override
+  Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 25}) async {
+    if (clientId.trim().isEmpty) return const <Track>[];
+    final safeLimit = limit.clamp(1, 50);
+    final url =
+        '$apiBase/v3.0/tracks/?client_id=${Uri.encodeQueryComponent(clientId)}'
+        '&format=json&limit=$safeLimit&order=popularity_week&audioformat=mp32';
+    final res = await _fetch(url);
+    return res.tracks;
+  }
+
+  Future<ProviderSearchResults> _fetch(String url) async {
+    try {
+      SoundBloomUrlSecurity.validateExternalUriSync(apiBase);
+      final resp = await SoundBloomHttpHelper.fetchTextBounded(url, maxBytes: 2 * 1024 * 1024);
+      if (resp.statusCode != 200) {
+        return ProviderSearchResults(
+          providerId: capabilities.providerId,
+          error: 'Jamendo HTTP ${resp.statusCode}',
+        );
+      }
+      final root = jsonDecode(resp.body) as Map<String, dynamic>;
+      final list = (root['results'] as List<dynamic>?) ?? const <dynamic>[];
+      final tracks = list.whereType<Map<String, dynamic>>().map((t) {
+        final audio = _validatedOptionalMediaUrl(
+          t['audio'] as String?,
+          allowHttpStream: false,
+        );
+        if (audio == null) return null;
+        final art = _validatedOptionalMediaUrl(
+          t['album_image'] as String?,
+          allowHttpStream: false,
+        );
+        final isFlac = audio.toLowerCase().contains('flac');
+        return Track(
+          id: 'jamendo:${t['id']}',
+          providerId: capabilities.providerId,
+          title: '${t['name'] ?? 'Untitled'}',
+          artist: '${t['artist_name'] ?? 'Independent Artist'}',
+          album: '${t['album_name'] ?? 'Jamendo'}',
+          duration: Duration(seconds: (t['duration'] as num?)?.toInt() ?? 0),
+          format: AudioFormat(
+            codec: isFlac ? 'FLAC' : 'MP3',
+            isLossless: isFlac,
+            bitrateKbps: isFlac ? null : 320,
+          ),
+          sourceUri: audio,
+          artworkUri: art,
+        );
+      }).whereType<Track>().toList(growable: false);
+      return ProviderSearchResults(
+        providerId: capabilities.providerId,
+        tracks: tracks,
+      );
+    } catch (e) {
+      return ProviderSearchResults(
+        providerId: capabilities.providerId,
+        error: PrivacySafeLogger.redact(e.toString()),
+      );
+    }
+  }
+}

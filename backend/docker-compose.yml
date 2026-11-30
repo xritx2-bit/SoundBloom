@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: soundbloom
+      POSTGRES_USER: soundbloom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV}
+    volumes:
+      - soundbloom_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U soundbloom"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SOUNDBLOOM_ENV: ${SOUNDBLOOM_ENV:-production}
+      SOUNDBLOOM_JWT_SECRET: ${SOUNDBLOOM_JWT_SECRET:?Set a 32+ char secret}
+      SOUNDBLOOM_DATABASE_URL: ${SOUNDBLOOM_DATABASE_URL:-postgresql://soundbloom:CHANGE_ME_LOCAL_DEV@postgres:5432/soundbloom}
+      SOUNDBLOOM_PG_SSLMODE: ${SOUNDBLOOM_PG_SSLMODE:-disable}
+      SOUNDBLOOM_CORS_ORIGINS: ${SOUNDBLOOM_CORS_ORIGINS:-https://workshop.soundbloom.app}
+      SOUNDBLOOM_TRUST_PROXY: "true"
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-soundbloom-themes}
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  soundbloom_pg_data:
+  caddy_data:
+  caddy_config:

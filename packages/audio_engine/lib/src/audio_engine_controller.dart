@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:app_core/app_core.dart';
@@ -201,22 +202,36 @@ class AudioEngineController {
       return false;
     }
 
-    final cPath = uri.toNativeUtf8();
+    String playablePath = uri;
+    if (uri.startsWith('http://') || uri.startsWith('https://')) {
+      try {
+        playablePath = await _resolveRemoteStreamToLocalFile(track, uri);
+      } catch (e) {
+        _lastError =
+            'Streaming failed: ${PrivacySafeLogger.redact(e.toString())}';
+        return false;
+      }
+    }
+
+    final cPath = playablePath.toNativeUtf8();
     try {
       final rc = lib.openFile(h, cPath);
       if (rc != 0) {
-        _lastError = 'Native engine failed to open $uri';
+        _lastError = 'Native engine failed to open $playablePath';
         return false;
       }
     } finally {
       calloc.free(cPath);
     }
 
-    // Queue gapless next track if available
+    // Queue gapless next track if available (local file)
     final nextIdx = queueManager.currentIndex + 1;
     if (nextIdx >= 0 && nextIdx < queueManager.queue.length) {
       final nextUri = queueManager.queue[nextIdx].sourceUri;
-      if (nextUri != null && nextUri.isNotEmpty) {
+      if (nextUri != null &&
+          nextUri.isNotEmpty &&
+          !nextUri.startsWith('http://') &&
+          !nextUri.startsWith('https://')) {
         final nextC = nextUri.toNativeUtf8();
         try {
           lib.queueNextFile(h, nextC);
@@ -389,6 +404,47 @@ class AudioEngineController {
     } finally {
       calloc.free(ptr);
     }
+  }
+
+  Future<String> _resolveRemoteStreamToLocalFile(Track track, String uri) async {
+    final baseDir = Platform.environment['LOCALAPPDATA'] ??
+        Platform.environment['HOME'] ??
+        Directory.systemTemp.path;
+    final cacheDir = Directory(
+      '$baseDir${Platform.pathSeparator}SoundBloom${Platform.pathSeparator}stream_cache',
+    );
+    final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+    final codecLower = track.format.codec.toLowerCase();
+    final fallbackExt = switch (codecLower) {
+      'flac' => '.flac',
+      'wav' => '.wav',
+      'aac' || 'alac' || 'm4a' => '.m4a',
+      'ogg' || 'opus' => '.ogg',
+      _ => '.mp3',
+    };
+    final isLiveStream =
+        track.providerId == 'radio_browser' || track.duration == Duration.zero;
+    if (!isLiveStream && await cacheDir.exists()) {
+      for (final ext in const ['.flac', '.mp3', '.wav', '.m4a', '.ogg']) {
+        final candidate = File(
+          '${cacheDir.path}${Platform.pathSeparator}$safeId$ext',
+        );
+        if (await candidate.exists() && await candidate.length() > 1024) {
+          return candidate.path;
+        }
+      }
+    }
+
+    final result = await SoundBloomHttpHelper.downloadAudioToFile(
+      uri,
+      targetDir: cacheDir,
+      baseFileName: isLiveStream ? '${safeId}_live' : safeId,
+      fallbackExtension: fallbackExt,
+      stopAfterBytes: isLiveStream ? 1536 * 1024 : null,
+      allowHttpStream: true,
+      allowLocalSelfHosted: track.providerId == 'opensubsonic',
+    );
+    return result.filePath;
   }
 
   void _persistDevicePreference() {

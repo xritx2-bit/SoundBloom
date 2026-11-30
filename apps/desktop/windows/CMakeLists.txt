@@ -1,10 +1,10 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
-project(soundbloom_desktop LANGUAGES CXX)
+project(SoundBloom LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
-set(BINARY_NAME "soundbloom_desktop")
+set(BINARY_NAME "SoundBloom")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -48,7 +48,7 @@ function(APPLY_STANDARD_SETTINGS TARGET)
     /HIGHENTROPYVA
     /NXCOMPAT
     /GUARD:CF
-    /DEPENDENTLOADFLAG:0x800
+    /DEPENDENTLOADFLAG:0xA00
   )
 endfunction()
 
@@ -114,6 +114,16 @@ install(CODE "
   " COMPONENT Runtime)
 install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}" COMPONENT Runtime)
+
+# Install Microsoft Visual C++ Runtime DLLs cleanly alongside SoundBloom.exe
+# so end users do not need Visual Studio or dev toolchains installed.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
 
 # Install the AOT library on non-Debug builds only.
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"

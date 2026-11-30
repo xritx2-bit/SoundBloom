@@ -73,9 +73,7 @@ class SoundBloomBottomPlayerBar extends StatelessWidget {
                       Text(
                         track != null
                             ? '${track.artist} • ${track.format.formattedSummary}'
-                            : (controller.isNativeAudioLoaded
-                                ? 'Select a track from Library'
-                                : 'Native audio DLL pending VS build'),
+                            : 'Pick any song, album, or radio station',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall,

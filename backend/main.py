@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -36,9 +37,20 @@ from fastapi.responses import JSONResponse
 from nacl.exceptions import InvalidkeyError
 from nacl.pwhash import argon2id
 from pydantic import BaseModel, Field
+from storage_adapter import WorkshopObjectStorage
 
 ENV = os.environ.get("SOUNDBLOOM_ENV", "development").strip().lower()
 DB_PATH_RAW = os.environ.get("SOUNDBLOOM_DB_PATH", "soundbloom_backend.sqlite3")
+DATABASE_URL = os.environ.get("SOUNDBLOOM_DATABASE_URL", "").strip()
+TRUST_PROXY = os.environ.get("SOUNDBLOOM_TRUST_PROXY", "false").strip().lower() == "true"
+_TRUSTED_PROXY_NETS = [
+    ipaddress.ip_network(cidr.strip(), strict=False)
+    for cidr in os.environ.get(
+        "SOUNDBLOOM_TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12"
+    ).split(",")
+    if cidr.strip()
+]
+_OBJECT_STORAGE = WorkshopObjectStorage()
 ACCESS_TTL_SECONDS = int(os.environ.get("SOUNDBLOOM_ACCESS_TTL_SEC", "900"))  # 15 minutes
 REFRESH_TTL_SECONDS = int(os.environ.get("SOUNDBLOOM_REFRESH_TTL_SEC", str(14 * 86400)))
 MAX_REQUEST_BYTES = int(os.environ.get("SOUNDBLOOM_MAX_BODY_BYTES", str(512 * 1024)))
@@ -116,6 +128,32 @@ def _is_login_locked(account_key: str) -> bool:
     return len(q) >= 8
 
 
+def _extract_client_ip(request: Request) -> str:
+    peer = request.client.host if request.client else "unknown"
+    if not TRUST_PROXY or peer == "unknown":
+        return peer
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if not any(peer_ip in net for net in _TRUSTED_PROXY_NETS):
+        return peer
+    cf_ip = request.headers.get("CF-Connecting-IP", "").strip()
+    if cf_ip:
+        try:
+            return str(ipaddress.ip_address(cf_ip))
+        except ValueError:
+            pass
+    xff = request.headers.get("X-Forwarded-For", "").strip()
+    if xff:
+        first = xff.split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(first))
+        except ValueError:
+            pass
+    return peer
+
+
 @app.middleware("http")
 async def security_middleware(request: Request, call_next: Any) -> Response:
     content_length = request.headers.get("content-length")
@@ -130,7 +168,7 @@ async def security_middleware(request: Request, call_next: Any) -> Response:
     if len(raw_body) > MAX_REQUEST_BYTES:
         return JSONResponse(status_code=413, content={"detail": "Request payload too large"})
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _extract_client_ip(request)
     try:
         _check_rate_limit(f"ip:{client_ip}", max_requests=180, window_seconds=60)
     except HTTPException as exc:
@@ -142,6 +180,8 @@ async def security_middleware(request: Request, call_next: Any) -> Response:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    if ENV == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
     return response
 
 
@@ -197,12 +237,25 @@ def get_conn() -> sqlite3.Connection:
             author_name TEXT NOT NULL,
             name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
+            version TEXT NOT NULL DEFAULT '1.0.0',
             theme_json TEXT NOT NULL,
             package_sha256 TEXT NOT NULL,
             moderation_status TEXT NOT NULL DEFAULT 'approved',
             report_count INTEGER NOT NULL DEFAULT 0,
             downloads INTEGER NOT NULL DEFAULT 0,
+            rating_avg REAL NOT NULL DEFAULT 0.0,
+            rating_count INTEGER NOT NULL DEFAULT 0,
             published_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workshop_reviews (
+            id TEXT PRIMARY KEY,
+            theme_id TEXT NOT NULL REFERENCES workshop_themes(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            author_name TEXT NOT NULL,
+            rating INTEGER NOT NULL,
+            comment TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            UNIQUE(theme_id, user_id)
         );
         CREATE TABLE IF NOT EXISTS workshop_reports (
             id TEXT PRIMARY KEY,
@@ -219,6 +272,18 @@ def get_conn() -> sqlite3.Connection:
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (user_id, playlist_id)
         );
+        CREATE TABLE IF NOT EXISTS synced_favorites (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            payload_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS synced_themes (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            theme_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (user_id, theme_id)
+        );
         CREATE TABLE IF NOT EXISTS audit_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             actor_user_id TEXT,
@@ -233,8 +298,40 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+class _PgConnectionAdapter:
+    """Thin psycopg v3 adapter translating '?' parameter placeholders cleanly."""
+
+    def __init__(self, pg_conn: Any) -> None:
+        self._conn = pg_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
+        pg_sql = sql.replace("?", "%s")
+        return self._conn.execute(pg_sql, params)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
 @contextmanager
-def db_session() -> Iterator[sqlite3.Connection]:
+def db_session() -> Iterator[Any]:
+    db_url = os.environ.get("SOUNDBLOOM_DATABASE_URL", DATABASE_URL).strip()
+    if db_url.startswith(("postgresql://", "postgres://")):
+        import psycopg  # type: ignore[import-not-found]
+        from psycopg.rows import dict_row  # type: ignore[import-not-found]
+
+        sslmode = os.environ.get("SOUNDBLOOM_PG_SSLMODE", "require")
+        pg = psycopg.connect(db_url, row_factory=dict_row, sslmode=sslmode)
+        adapter = _PgConnectionAdapter(pg)
+        try:
+            yield adapter
+            adapter.commit()
+        finally:
+            adapter.close()
+        return
+
     conn = get_conn()
     try:
         yield conn
@@ -485,7 +582,32 @@ class MfaVerifyRequest(BaseModel):
 class WorkshopPublishRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=240)
+    version: str = Field(default="1.0.0", pattern=r"^\d+\.\d+\.\d+$")
     themeJson: str = Field(min_length=2, max_length=65536)
+
+
+class WorkshopUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=240)
+    version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
+    themeJson: str = Field(min_length=2, max_length=65536)
+
+
+class WorkshopReviewRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=400)
+
+
+class ProfileUpdateRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=60)
+
+
+class FavoritesSyncRequest(BaseModel):
+    payloadJson: str = Field(min_length=2, max_length=65536)
+
+
+class ThemeSyncRequest(BaseModel):
+    payloadJson: str = Field(min_length=2, max_length=65536)
 
 
 class WorkshopReportRequest(BaseModel):
@@ -507,7 +629,12 @@ class PlaylistSyncRequest(BaseModel):
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    db_url = os.environ.get("SOUNDBLOOM_DATABASE_URL", DATABASE_URL).strip()
+    return {
+        "status": "ok",
+        "db_engine": "postgresql" if db_url.startswith(("postgresql://", "postgres://")) else "sqlite",
+        "object_storage": "supabase" if _OBJECT_STORAGE.uses_supabase else "local",
+    }
 
 
 @app.post("/api/v1/auth/register")
@@ -801,25 +928,49 @@ def confirm_password_reset(body: PasswordResetConfirmRequest) -> dict[str, str]:
 
 
 @app.get("/api/v1/workshop/themes")
-def list_workshop_themes(limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
+def list_workshop_themes(
+    limit: int = 25,
+    offset: int = 0,
+    search: str = "",
+    author_id: str = "",
+) -> list[dict[str, Any]]:
     safe_limit = max(1, min(limit, 50))
     safe_offset = max(0, min(offset, 5000))
+    q = _sanitize_text(search, 80).lower()
+    clauses = ["moderation_status = 'approved'"]
+    params: list[Any] = []
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
+        clauses.append(
+            "(LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\' OR LOWER(author_name) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([like, like, like])
+    if author_id.strip():
+        clauses.append("author_id = ?")
+        params.append(author_id.strip())
+    where_sql = " AND ".join(clauses)
+    params.extend([safe_limit, safe_offset])
     with db_session() as conn:
         rows = conn.execute(
-            "SELECT id, author_name, name, description, theme_json, package_sha256, downloads, published_at "
-            "FROM workshop_themes WHERE moderation_status = 'approved' "
+            f"SELECT id, author_id, author_name, name, description, version, theme_json, package_sha256, downloads, rating_avg, rating_count, published_at "
+            f"FROM workshop_themes WHERE {where_sql} "
             "ORDER BY published_at DESC LIMIT ? OFFSET ?",
-            (safe_limit, safe_offset),
+            tuple(params),
         ).fetchall()
     return [
         {
             "id": r["id"],
+            "authorId": r["author_id"],
             "author": r["author_name"],
             "name": r["name"],
             "description": r["description"],
+            "version": r["version"],
             "themeJson": r["theme_json"],
             "sha256": r["package_sha256"],
             "downloads": r["downloads"],
+            "ratingAvg": float(r["rating_avg"]),
+            "ratingCount": int(r["rating_count"]),
             "publishedAt": r["published_at"],
         }
         for r in rows
@@ -847,22 +998,208 @@ def publish_workshop_theme(
         ).fetchone()
         author_name = str(user_row["display_name"]) if user_row else "Creator"
 
+        object_key = _OBJECT_STORAGE.put_theme(tid, safe_json, pkg_hash)
         conn.execute(
             "INSERT INTO workshop_themes "
-            "(id, author_id, author_name, name, description, theme_json, package_sha256, moderation_status, downloads, published_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', 0, ?)",
-            (tid, auth.user_id, author_name, clean_name, clean_desc, safe_json, pkg_hash, now),
+            "(id, author_id, author_name, name, description, version, theme_json, package_sha256, moderation_status, downloads, rating_avg, rating_count, published_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'approved', 0, 0.0, 0, ?)",
+            (tid, auth.user_id, author_name, clean_name, clean_desc, body.version, safe_json, pkg_hash, now),
         )
-        _audit(conn, actor_user_id=auth.user_id, action="workshop.publish", outcome="approved", target_id=tid)
+        _audit(
+            conn,
+            actor_user_id=auth.user_id,
+            action="workshop.publish",
+            outcome="approved",
+            target_id=tid,
+            metadata={"storage_key": object_key, "version": body.version},
+        )
 
     return {
         "id": tid,
+        "authorId": auth.user_id,
         "author": author_name,
         "name": clean_name,
         "description": clean_desc,
+        "version": body.version,
         "themeJson": safe_json,
         "sha256": pkg_hash,
         "downloads": 0,
+        "ratingAvg": 0.0,
+        "ratingCount": 0,
+    }
+
+
+@app.put("/api/v1/workshop/themes/{theme_id}")
+def update_workshop_theme(
+    theme_id: str,
+    body: WorkshopUpdateRequest,
+    auth: Annotated[AuthContext, Depends(_require_auth)],
+) -> dict[str, Any]:
+    safe_json, pkg_hash = _validate_sbtheme_json(body.themeJson)
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT author_id, author_name, name, description, downloads, rating_avg, rating_count "
+            "FROM workshop_themes WHERE id = ?",
+            (theme_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Theme not found")
+        if row["author_id"] != auth.user_id and auth.role not in {"moderator", "admin"}:
+            raise HTTPException(status_code=403, detail="Not authorized to update this theme")
+        new_name = _sanitize_text(body.name, 80) if body.name is not None else row["name"]
+        new_desc = (
+            _sanitize_text(body.description, 240)
+            if body.description is not None
+            else row["description"]
+        )
+        _OBJECT_STORAGE.put_theme(theme_id, safe_json, pkg_hash)
+        conn.execute(
+            "UPDATE workshop_themes SET name = ?, description = ?, version = ?, theme_json = ?, package_sha256 = ? WHERE id = ?",
+            (new_name, new_desc, body.version, safe_json, pkg_hash, theme_id),
+        )
+        _audit(
+            conn,
+            actor_user_id=auth.user_id,
+            action="workshop.update",
+            outcome="updated",
+            target_id=theme_id,
+            metadata={"version": body.version},
+        )
+    return {
+        "id": theme_id,
+        "authorId": row["author_id"],
+        "author": row["author_name"],
+        "name": new_name,
+        "description": new_desc,
+        "version": body.version,
+        "themeJson": safe_json,
+        "sha256": pkg_hash,
+        "downloads": int(row["downloads"]),
+        "ratingAvg": float(row["rating_avg"]),
+        "ratingCount": int(row["rating_count"]),
+    }
+
+
+@app.get("/api/v1/workshop/creators/{author_id}")
+def get_workshop_creator(author_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        user = conn.execute(
+            "SELECT id, display_name, created_at FROM users WHERE id = ?",
+            (author_id,),
+        ).fetchone()
+        if not user:
+            raise HTTPException(status_code=404, detail="Creator not found")
+        themes = conn.execute(
+            "SELECT id, name, description, version, downloads, rating_avg, rating_count, published_at "
+            "FROM workshop_themes WHERE author_id = ? AND moderation_status = 'approved' "
+            "ORDER BY published_at DESC",
+            (author_id,),
+        ).fetchall()
+    total_downloads = sum(int(t["downloads"]) for t in themes)
+    return {
+        "authorId": user["id"],
+        "displayName": user["display_name"],
+        "joinedAt": user["created_at"],
+        "totalDownloads": total_downloads,
+        "themes": [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "description": t["description"],
+                "version": t["version"],
+                "downloads": int(t["downloads"]),
+                "ratingAvg": float(t["rating_avg"]),
+                "ratingCount": int(t["rating_count"]),
+                "publishedAt": int(t["published_at"]),
+            }
+            for t in themes
+        ],
+    }
+
+
+@app.post("/api/v1/workshop/themes/{theme_id}/reviews")
+def submit_workshop_review(
+    theme_id: str,
+    body: WorkshopReviewRequest,
+    auth: Annotated[AuthContext, Depends(_require_auth)],
+) -> dict[str, Any]:
+    clean_comment = _sanitize_text(body.comment, 400)
+    now = int(time.time())
+    rid = secrets.token_hex(12)
+    with db_session() as conn:
+        theme_row = conn.execute(
+            "SELECT id FROM workshop_themes WHERE id = ? AND moderation_status = 'approved'",
+            (theme_id,),
+        ).fetchone()
+        if not theme_row:
+            raise HTTPException(status_code=404, detail="Theme not found")
+        user_row = conn.execute(
+            "SELECT display_name FROM users WHERE id = ?", (auth.user_id,)
+        ).fetchone()
+        reviewer_name = str(user_row["display_name"]) if user_row else "Listener"
+        conn.execute(
+            "INSERT INTO workshop_reviews (id, theme_id, user_id, author_name, rating, comment, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(theme_id, user_id) DO UPDATE SET rating = excluded.rating, comment = excluded.comment, created_at = excluded.created_at",
+            (rid, theme_id, auth.user_id, reviewer_name, body.rating, clean_comment, now),
+        )
+        agg = conn.execute(
+            "SELECT COUNT(*) AS cnt, COALESCE(AVG(rating), 0.0) AS avg_r FROM workshop_reviews WHERE theme_id = ?",
+            (theme_id,),
+        ).fetchone()
+        cnt = int(agg["cnt"]) if agg else 0
+        avg_r = round(float(agg["avg_r"]), 2) if agg else 0.0
+        conn.execute(
+            "UPDATE workshop_themes SET rating_avg = ?, rating_count = ? WHERE id = ?",
+            (avg_r, cnt, theme_id),
+        )
+    return {"themeId": theme_id, "ratingAvg": avg_r, "ratingCount": cnt}
+
+
+@app.get("/api/v1/workshop/themes/{theme_id}/reviews")
+def list_workshop_reviews(theme_id: str) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT id, author_name, rating, comment, created_at FROM workshop_reviews "
+            "WHERE theme_id = ? ORDER BY created_at DESC LIMIT 50",
+            (theme_id,),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "author": r["author_name"],
+            "rating": int(r["rating"]),
+            "comment": r["comment"],
+            "createdAt": int(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/workshop/themes/{theme_id}/download")
+def download_workshop_theme(theme_id: str) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT id, author_name, name, description, theme_json, package_sha256, downloads, published_at "
+            "FROM workshop_themes WHERE id = ? AND moderation_status = 'approved'",
+            (theme_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Theme not found")
+        conn.execute(
+            "UPDATE workshop_themes SET downloads = downloads + 1 WHERE id = ?",
+            (theme_id,),
+        )
+        new_downloads = int(row["downloads"]) + 1
+    return {
+        "id": row["id"],
+        "author": row["author_name"],
+        "name": row["name"],
+        "description": row["description"],
+        "themeJson": row["theme_json"],
+        "sha256": row["package_sha256"],
+        "downloads": new_downloads,
+        "publishedAt": row["published_at"],
     }
 
 
@@ -881,6 +1218,7 @@ def delete_workshop_theme(
             conn.commit()
             raise HTTPException(status_code=403, detail="Not authorized to delete this theme")
         conn.execute("DELETE FROM workshop_themes WHERE id = ?", (theme_id,))
+        _OBJECT_STORAGE.delete_theme(theme_id)
         _audit(conn, actor_user_id=auth.user_id, action="workshop.delete", outcome="deleted", target_id=theme_id)
     return {"status": "deleted"}
 
@@ -979,6 +1317,99 @@ def get_synced_playlist(
         "payloadJson": row["payload_json"],
         "updatedAt": row["updated_at"],
     }
+
+
+@app.get("/api/v1/profile")
+def get_profile(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT id, email, display_name, role, email_verified, mfa_enabled, created_at FROM users WHERE id = ?",
+            (auth.user_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found")
+    return dict(row)
+
+
+@app.patch("/api/v1/profile")
+def update_profile(
+    body: ProfileUpdateRequest, auth: Annotated[AuthContext, Depends(_require_auth)]
+) -> dict[str, Any]:
+    clean = _sanitize_text(body.display_name, 60)
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE users SET display_name = ? WHERE id = ?",
+            (clean, auth.user_id),
+        )
+        _audit(conn, actor_user_id=auth.user_id, action="profile.update", outcome="updated")
+    return {"displayName": clean}
+
+
+@app.put("/api/v1/sync/favorites")
+def put_synced_favorites(
+    body: FavoritesSyncRequest, auth: Annotated[AuthContext, Depends(_require_auth)]
+) -> dict[str, Any]:
+    try:
+        json.loads(body.payloadJson)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid favorites JSON") from exc
+    now = int(time.time())
+    with db_session() as conn:
+        conn.execute(
+            "INSERT INTO synced_favorites (user_id, payload_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+            (auth.user_id, body.payloadJson, now),
+        )
+    return {"updatedAt": now}
+
+
+@app.get("/api/v1/sync/favorites")
+def get_synced_favorites(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, Any]:
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT payload_json, updated_at FROM synced_favorites WHERE user_id = ?",
+            (auth.user_id,),
+        ).fetchone()
+    return {
+        "payloadJson": row["payload_json"] if row else "[]",
+        "updatedAt": int(row["updated_at"]) if row else 0,
+    }
+
+
+@app.put("/api/v1/sync/themes/{theme_id}")
+def put_synced_theme(
+    theme_id: str,
+    body: ThemeSyncRequest,
+    auth: Annotated[AuthContext, Depends(_require_auth)],
+) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-zA-Z0-9_\-]{1,64}", theme_id):
+        raise HTTPException(status_code=400, detail="Invalid theme ID")
+    safe_json, _ = _validate_sbtheme_json(body.payloadJson)
+    now = int(time.time())
+    with db_session() as conn:
+        conn.execute(
+            "INSERT INTO synced_themes (user_id, theme_id, payload_json, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, theme_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+            (auth.user_id, theme_id, safe_json, now),
+        )
+    return {"themeId": theme_id, "updatedAt": now}
+
+
+@app.get("/api/v1/sync/themes")
+def get_synced_themes(auth: Annotated[AuthContext, Depends(_require_auth)]) -> list[dict[str, Any]]:
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT theme_id, payload_json, updated_at FROM synced_themes WHERE user_id = ? ORDER BY updated_at DESC",
+            (auth.user_id,),
+        ).fetchall()
+    return [
+        {
+            "themeId": r["theme_id"],
+            "payloadJson": r["payload_json"],
+            "updatedAt": int(r["updated_at"]),
+        }
+        for r in rows
+    ]
 
 
 # ---------------------------------------------------------------------------

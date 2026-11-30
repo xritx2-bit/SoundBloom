@@ -186,7 +186,7 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
               // Main Layout Body
               SafeArea(
                 child: Padding(
-                  padding: const EdgeInsets.all(28),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 92),
                   child: _buildBody(hasArt ? artPath : null),
                 ),
               ),
@@ -360,31 +360,69 @@ class _ImmersiveFullscreenViewState extends State<ImmersiveFullscreenView>
         ),
       FullscreenLayout.artworkAndLyrics ||
       FullscreenLayout.cinematicFullscreen =>
-        Row(
-          children: [
-            Expanded(
-              flex: 4,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(width: 280, height: 280, child: artWidget),
-                    const SizedBox(height: 18),
-                    Text(
-                      track?.title ?? 'SoundBloom',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.titleLarge,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 680) {
+              return Column(
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(width: 88, height: 88, child: artWidget),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              track?.title ?? 'SoundBloom',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${track?.artist ?? 'Purest Form'} • ${widget.lyricPreset.label}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Expanded(child: lyricsWidget),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(
+                  flex: 4,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(width: 280, height: 280, child: artWidget),
+                        const SizedBox(height: 18),
+                        Text(
+                          track?.title ?? 'SoundBloom',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        Text(
+                          track?.artist ?? 'Purest Form',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
                     ),
-                    Text(
-                      track?.artist ?? 'Purest Form',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-            Expanded(flex: 6, child: lyricsWidget),
-          ],
+                Expanded(flex: 6, child: lyricsWidget),
+              ],
+            );
+          },
         ),
     };
   }

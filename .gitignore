@@ -5,7 +5,11 @@
 *.key
 *.pem
 *.p12
+*.pfx
 *.jks
+*.keystore
+key.properties
+signing/
 
 # Build and generated artifacts
 build/
@@ -32,6 +36,12 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+workshop_objects/
+
+# Android / Gradle local artifacts
+.gradle/
+.kotlin/
+local.properties
 
 # Node / Tooling
 node_modules/

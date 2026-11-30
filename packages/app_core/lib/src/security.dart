@@ -246,6 +246,115 @@ class SoundBloomHttpHelper {
       client.close(force: true);
     }
   }
+
+  /// Downloads or buffers an SSRF-validated remote audio stream into [targetDir]
+  /// with redirect validation, size limits, and safe extension inference.
+  static Future<({String filePath, String contentType})> downloadAudioToFile(
+    String rawUrl, {
+    required Directory targetDir,
+    required String baseFileName,
+    String fallbackExtension = '.mp3',
+    int maxBytes = 150 * 1024 * 1024,
+    int? stopAfterBytes,
+    int maxRedirects = 4,
+    bool allowHttpStream = true,
+    bool allowLocalSelfHosted = false,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    await targetDir.create(recursive: true);
+    var currentUrl = rawUrl;
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      for (int hop = 0; hop <= maxRedirects; hop++) {
+        final uri = await SoundBloomUrlSecurity.validateAndResolveUri(
+          currentUrl,
+          allowHttpStream: allowHttpStream,
+          allowLocalSelfHosted: allowLocalSelfHosted,
+        );
+        final req = await client.getUrl(uri).timeout(timeout);
+        req.followRedirects = false;
+        req.headers.set(HttpHeaders.userAgentHeader, 'SoundBloom/0.1');
+
+        final resp = await req.close().timeout(timeout);
+        if (resp.isRedirect &&
+            resp.statusCode >= 300 &&
+            resp.statusCode < 400 &&
+            hop < maxRedirects) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          await resp.drain<void>();
+          if (loc == null || loc.isEmpty) {
+            throw SecurityValidationException('Redirect missing Location header.');
+          }
+          currentUrl = uri.resolve(loc).toString();
+          continue;
+        }
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          await resp.drain<void>();
+          throw HttpException('Audio stream HTTP ${resp.statusCode}', uri: uri);
+        }
+
+        final contentType =
+            (resp.headers.contentType?.mimeType ?? '').toLowerCase();
+        final ext = _inferAudioExtension(
+          contentType: contentType,
+          uriPath: uri.path,
+          fallback: fallbackExtension,
+        );
+        final safeName = baseFileName.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
+        final outFile = File('${targetDir.path}${Platform.pathSeparator}$safeName$ext');
+        final tmpFile = File('${outFile.path}.part');
+        final sink = tmpFile.openWrite();
+        var written = 0;
+        try {
+          await for (final chunk in resp.timeout(timeout)) {
+            if (written + chunk.length > maxBytes) {
+              throw SecurityValidationException(
+                'Remote audio stream exceeded $maxBytes byte limit.',
+              );
+            }
+            sink.add(chunk);
+            written += chunk.length;
+            if (stopAfterBytes != null && written >= stopAfterBytes) {
+              break;
+            }
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        if (written == 0) {
+          if (await tmpFile.exists()) await tmpFile.delete();
+          throw const HttpException('Remote audio stream returned 0 bytes.');
+        }
+        if (await outFile.exists()) await outFile.delete();
+        await tmpFile.rename(outFile.path);
+        return (filePath: outFile.path, contentType: contentType);
+      }
+      throw SecurityValidationException('Exceeded max HTTP redirects ($maxRedirects).');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static String _inferAudioExtension({
+    required String contentType,
+    required String uriPath,
+    required String fallback,
+  }) {
+    if (contentType.contains('flac')) return '.flac';
+    if (contentType.contains('mpeg') || contentType.contains('mp3')) return '.mp3';
+    if (contentType.contains('wav')) return '.wav';
+    if (contentType.contains('mp4') || contentType.contains('aac') || contentType.contains('m4a')) {
+      return '.m4a';
+    }
+    if (contentType.contains('ogg') || contentType.contains('opus')) return '.ogg';
+    final lower = uriPath.toLowerCase();
+    for (final ext in const ['.flac', '.mp3', '.wav', '.m4a', '.ogg', '.opus', '.aiff']) {
+      if (lower.endsWith(ext)) return ext;
+    }
+    return fallback;
+  }
 }
 
 /// Redacts secrets, tokens, passwords, and query credentials from logs & error strings.

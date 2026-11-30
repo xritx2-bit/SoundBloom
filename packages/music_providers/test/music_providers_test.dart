@@ -59,4 +59,24 @@ void main() {
       throwsA(isA<SecurityValidationException>()),
     );
   });
+
+  test('InternetArchiveCatalogProvider and JamendoCatalogProvider enforce HTTPS/SSRF rules', () async {
+    final iaEvil = InternetArchiveCatalogProvider(baseUrl: 'http://127.0.0.1:8080');
+    final iaRes = await iaEvil.search('symphony');
+    expect(iaRes.tracks, isEmpty);
+    expect(iaRes.error, isNotNull);
+
+    final jamNoKey = JamendoCatalogProvider(clientId: '');
+    final jamEmpty = await jamNoKey.search('ambient');
+    expect(jamEmpty.tracks, isEmpty);
+    expect(jamEmpty.error, isNull);
+
+    final jamEvil = JamendoCatalogProvider(
+      clientId: 'test',
+      apiBase: 'http://169.254.169.254',
+    );
+    final jamRes = await jamEvil.search('ambient');
+    expect(jamRes.tracks, isEmpty);
+    expect(jamRes.error, isNotNull);
+  });
 }

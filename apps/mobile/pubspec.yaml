@@ -1,0 +1,46 @@
+name: soundbloom_mobile
+description: SoundBloom Android audiophile music player with Media3 background playback, Liquid Glass UI, Audio Studio, Animated Lyrics, and Workshop.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  app_core:
+    path: ../../packages/app_core
+  audio_studio:
+    path: ../../packages/audio_studio
+  design_system:
+    path: ../../packages/design_system
+  discovery_engine:
+    path: ../../packages/discovery_engine
+  dsp_engine:
+    path: ../../packages/dsp_engine
+  immersive_engine:
+    path: ../../packages/immersive_engine
+  local_storage:
+    path: ../../packages/local_storage
+  music_library:
+    path: ../../packages/music_library
+  music_providers:
+    path: ../../packages/music_providers
+  platform_adapters:
+    path: ../../packages/platform_adapters
+  playback_clock:
+    path: ../../packages/playback_clock
+  playback_state:
+    path: ../../packages/playback_state
+  sqlite3_flutter_libs: ^0.5.32
+  theme_studio:
+    path: ../../packages/theme_studio
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

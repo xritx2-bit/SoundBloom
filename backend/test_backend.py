@@ -248,6 +248,97 @@ class BackendSecurityTests(unittest.TestCase):
         self.assertEqual(confirm.status_code, 200)
         self.assertEqual(self.client.get("/api/v1/auth/sessions", headers=old_headers).status_code, 401)
 
+    def test_workshop_search_versions_reviews_creator_and_sync(self) -> None:
+        creator = self._register_and_login("creator@example.com", "AuroraCreator")
+        reviewer = self._register_and_login("reviewer@example.com", "ListenerTwo")
+        hc = {"Authorization": f"Bearer {creator['accessToken']}"}
+        hr = {"Authorization": f"Bearer {reviewer['accessToken']}"}
+
+        # Profile read & update
+        self.assertEqual(self.client.get("/api/v1/profile", headers=hc).status_code, 200)
+        self.assertEqual(
+            self.client.patch("/api/v1/profile", headers=hc, json={"display_name": "Creator Pro"}).status_code,
+            200,
+        )
+
+        # Publish theme v1.0.0 -> update to v1.1.0
+        pub = self.client.post(
+            "/api/v1/workshop/themes",
+            headers=hc,
+            json={
+                "name": "Nordic Frost",
+                "description": "Cool aurora preset",
+                "version": "1.0.0",
+                "themeJson": '{"schemaVersion": 1, "name": "Nordic Frost"}',
+            },
+        )
+        self.assertEqual(pub.status_code, 200)
+        tid = pub.json()["id"]
+        author_id = pub.json()["authorId"]
+
+        # Reviewer cannot update creator's theme
+        self.assertEqual(
+            self.client.put(
+                f"/api/v1/workshop/themes/{tid}",
+                headers=hr,
+                json={"version": "1.1.0", "themeJson": '{"schemaVersion": 1, "name": "Hijack"}'},
+            ).status_code,
+            403,
+        )
+        upd = self.client.put(
+            f"/api/v1/workshop/themes/{tid}",
+            headers=hc,
+            json={"version": "1.1.0", "themeJson": '{"schemaVersion": 1, "name": "Nordic Frost v1.1"}'},
+        )
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.json()["version"], "1.1.0")
+
+        # Search Workshop & Creator profile
+        found = self.client.get("/api/v1/workshop/themes?search=Nordic").json()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["version"], "1.1.0")
+
+        prof = self.client.get(f"/api/v1/workshop/creators/{author_id}")
+        self.assertEqual(prof.status_code, 200)
+        self.assertEqual(prof.json()["displayName"], "Creator Pro")
+
+        # Download + Rating/Review
+        dl = self.client.post(f"/api/v1/workshop/themes/{tid}/download")
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.json()["downloads"], 1)
+
+        rev = self.client.post(
+            f"/api/v1/workshop/themes/{tid}/reviews",
+            headers=hr,
+            json={"rating": 5, "comment": "Crisp Liquid Glass!"},
+        )
+        self.assertEqual(rev.status_code, 200)
+        self.assertEqual(rev.json()["ratingAvg"], 5.0)
+        self.assertEqual(rev.json()["ratingCount"], 1)
+
+        # Favorites & Personal Themes sync
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/sync/favorites",
+                headers=hr,
+                json={"payloadJson": '["audius:123", "local:456"]'},
+            ).status_code,
+            200,
+        )
+        favs = self.client.get("/api/v1/sync/favorites", headers=hr).json()
+        self.assertIn("audius:123", favs["payloadJson"])
+
+        self.assertEqual(
+            self.client.put(
+                "/api/v1/sync/themes/my-custom",
+                headers=hr,
+                json={"payloadJson": '{"schemaVersion": 1, "name": "My Custom"}'},
+            ).status_code,
+            200,
+        )
+        synced_themes = self.client.get("/api/v1/sync/themes", headers=hr).json()
+        self.assertEqual(len(synced_themes), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

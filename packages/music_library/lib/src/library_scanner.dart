@@ -32,12 +32,17 @@ class LocalLibraryScanner {
   final String? artworkCacheDir;
 
   /// Scans [folders] on a background Dart [Isolate] without blocking the UI thread.
-  Future<LibraryScanResult> scanFolders(List<String> folders) async {
+  Future<LibraryScanResult> scanFolders(
+    List<String> folders, {
+    bool excludeDevTestMedia = false,
+  }) async {
     for (final folder in folders) {
       database.addWatchedFolder(folder);
     }
 
-    final parsedList = await Isolate.run(() => _scanFoldersIsolate(folders));
+    final parsedList = await Isolate.run(
+      () => _scanFoldersIsolate(folders, excludeDevTestMedia: excludeDevTestMedia),
+    );
 
     final tracksToSave = <Track>[];
     for (final parsed in parsedList) {
@@ -115,15 +120,27 @@ class LocalLibraryScanner {
         .toList(growable: false);
   }
 
+  static bool _isDevTestPath(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/').toLowerCase();
+    return normalized.contains('/test-media/') ||
+        normalized.contains('/test_media/') ||
+        normalized.contains('/.git/') ||
+        normalized.contains('/.dart_tool/') ||
+        normalized.contains('soundbloom_synth_demo') ||
+        normalized.contains('demo_tone_25s');
+  }
+
   static Future<List<ParsedAudioMetadata>> _scanFoldersIsolate(
-    List<String> folders,
-  ) async {
+    List<String> folders, {
+    bool excludeDevTestMedia = false,
+  }) async {
     final results = <ParsedAudioMetadata>[];
     for (final root in folders) {
       final dir = Directory(root);
       if (!await dir.exists()) continue;
       await for (final entity in dir.list(recursive: true, followLinks: false)) {
         if (entity is File && AudioMetadataParser.isSupportedFile(entity.path)) {
+          if (excludeDevTestMedia && _isDevTestPath(entity.path)) continue;
           final parsed = await AudioMetadataParser.parseFile(entity.path);
           if (parsed != null) {
             results.add(parsed);
