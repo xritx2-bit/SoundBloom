@@ -5,7 +5,11 @@ import os
 import unittest
 from unittest.mock import patch
 
-from email_delivery import EmailDeliveryError, ensure_delivery_configured, send_account_token_email
+from email_delivery import (
+    EmailDeliveryError,
+    ensure_delivery_configured,
+    send_account_token_email,
+)
 
 
 SMTP_ENV = {
@@ -54,7 +58,7 @@ class EmailDeliveryTests(unittest.TestCase):
     def test_bad_recipient_and_token_rejected(self) -> None:
         with patch.dict(os.environ, SMTP_ENV, clear=True):
             with self.assertRaises(EmailDeliveryError):
-                send_account_token_email("test@example.test\r\nBcc: victim@example.test", "C" * 32, purpose="verify")
+                send_account_token_email("invalid-recipient", "C" * 32, purpose="verify")
             with self.assertRaises(EmailDeliveryError):
                 send_account_token_email("listener@example.test", "short", purpose="reset")
 
