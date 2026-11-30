@@ -37,6 +37,7 @@ from fastapi.responses import JSONResponse
 from nacl.exceptions import InvalidkeyError
 from nacl.pwhash import argon2id
 from pydantic import BaseModel, Field
+from email_delivery import EmailDeliveryError, ensure_delivery_configured, send_account_token_email
 from storage_adapter import WorkshopObjectStorage
 
 ENV = os.environ.get("SOUNDBLOOM_ENV", "development").strip().lower()
@@ -646,6 +647,13 @@ def register(body: RegisterRequest, request: Request) -> dict[str, Any]:
     display = _sanitize_text(body.display_name, 60)
     if "@" not in email or "." not in email.split("@", 1)[-1]:
         raise HTTPException(status_code=400, detail="Invalid email address")
+    if ENV == "production":
+        try:
+            ensure_delivery_configured()
+        except EmailDeliveryError as exc:
+            raise HTTPException(
+                status_code=503, detail="Account email delivery temporarily unavailable"
+            ) from exc
 
     now = int(time.time())
     verify_token = secrets.token_urlsafe(32)
@@ -670,6 +678,15 @@ def register(body: RegisterRequest, request: Request) -> dict[str, Any]:
             (_sha256_hex(verify_token), uid, now + 3600),
         )
         _audit(conn, actor_user_id=uid, action="auth.register", outcome="created")
+        if ENV == "production":
+            try:
+                # Deliver before committing so failed delivery does not strand a
+                # newly created account without a usable verification token.
+                send_account_token_email(email, verify_token, purpose="verify")
+            except EmailDeliveryError as exc:
+                raise HTTPException(
+                    status_code=503, detail="Account email delivery temporarily unavailable"
+                ) from exc
 
     # Return verification token only in dev/test; production dispatches out-of-band email.
     resp: dict[str, Any] = {
@@ -881,6 +898,13 @@ def mfa_enable(
 @app.post("/api/v1/auth/password-reset/request")
 def request_password_reset(body: PasswordResetRequest) -> dict[str, Any]:
     email = body.email.lower().strip()
+    if ENV == "production":
+        try:
+            ensure_delivery_configured()
+        except EmailDeliveryError as exc:
+            raise HTTPException(
+                status_code=503, detail="Account email delivery temporarily unavailable"
+            ) from exc
     now = int(time.time())
     reset_token = secrets.token_urlsafe(32)
     with db_session() as conn:
@@ -891,6 +915,13 @@ def request_password_reset(body: PasswordResetRequest) -> dict[str, Any]:
                 (_sha256_hex(reset_token), row["id"], now + 1800),
             )
             _audit(conn, actor_user_id=row["id"], action="auth.pw_reset_req", outcome="queued")
+            if ENV == "production":
+                try:
+                    send_account_token_email(email, reset_token, purpose="reset")
+                except EmailDeliveryError as exc:
+                    raise HTTPException(
+                        status_code=503, detail="Account email delivery temporarily unavailable"
+                    ) from exc
     resp: dict[str, Any] = {
         "status": "ok",
         "message": "If an account exists for that email, reset instructions have been issued.",
