@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:local_storage/local_storage.dart';
 import 'package:music_library/music_library.dart';
@@ -50,10 +51,27 @@ void main() {
     expect(alac.format.isLossless, isTrue);
   });
   test('Partial rescans preserve tracks on other or disconnected folders', () async {
-    final fixturePath = p.normalize(
-      p.join(Directory.current.path, '..', '..', 'test-media', 'test_48k_24bit.wav'),
-    );
-    expect(File(fixturePath).existsSync(), isTrue);
+    // Generate a minimal, valid PCM WAV header in-memory. This regression
+    // test must run without the developer's untracked test-media files.
+    final wav = ByteData(44);
+    void ascii(int offset, String value) {
+      for (var i = 0; i < value.length; i++) {
+        wav.setUint8(offset + i, value.codeUnitAt(i));
+      }
+    }
+    ascii(0, 'RIFF');
+    wav.setUint32(4, 36, Endian.little);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    wav.setUint32(16, 16, Endian.little);
+    wav.setUint16(20, 1, Endian.little); // PCM
+    wav.setUint16(22, 1, Endian.little); // mono
+    wav.setUint32(24, 44100, Endian.little);
+    wav.setUint32(28, 88200, Endian.little);
+    wav.setUint16(32, 2, Endian.little);
+    wav.setUint16(34, 16, Endian.little);
+    ascii(36, 'data');
+    wav.setUint32(40, 0, Endian.little);
 
     final sandbox = await Directory.systemTemp.createTemp('soundbloom-scanner-');
     addTearDown(() async {
@@ -66,8 +84,8 @@ void main() {
     final folderB = await Directory(p.join(sandbox.path, 'music-b')).create();
     final trackA = p.join(folderA.path, 'first.wav');
     final trackB = p.join(folderB.path, 'second.wav');
-    await File(fixturePath).copy(trackA);
-    await File(fixturePath).copy(trackB);
+    await File(trackA).writeAsBytes(wav.buffer.asUint8List());
+    await File(trackB).writeAsBytes(wav.buffer.asUint8List());
 
     final db = SoundBloomDatabase.openInMemory();
     addTearDown(db.close);
