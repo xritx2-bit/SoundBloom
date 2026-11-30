@@ -60,3 +60,16 @@ desktop.ini
 *.sqlite3
 test-media/*
 !test-media/.gitkeep
+
+# Generated test output (keep test source and checked-in documentation)
+coverage/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+test-results/
+test-output/
+*.log
