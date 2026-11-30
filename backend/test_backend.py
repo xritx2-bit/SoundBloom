@@ -13,16 +13,16 @@ import struct
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ["SOUNDBLOOM_ENV"] = "test"
 os.environ["SOUNDBLOOM_JWT_SECRET"] = "test-only-32-byte-minimum-hmac-secret-value"
 os.environ["SOUNDBLOOM_DB_PATH"] = str(Path(tempfile.gettempdir()) / "soundbloom_backend_sec_test.sqlite3")
 
-from fastapi.testclient import TestClient
 import main as soundbloom_main
+from fastapi.testclient import TestClient
 from main import app, reset_security_state_for_tests
 
 
