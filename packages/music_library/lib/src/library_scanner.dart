@@ -85,12 +85,26 @@ class LocalLibraryScanner {
       database.upsertTracks(tracksToSave);
     }
 
-    // Missing-file detection for tracks inside watched folders
+    // Prune missing files only from directories successfully accessible during
+    // this scan. A partial rescan must never remove tracks from other folders,
+    // and an unplugged drive must not erase its indexed library entries.
+    final accessibleRoots = <String>[];
+    for (final folder in folders) {
+      if (await Directory(folder).exists()) {
+        accessibleRoots.add(p.normalize(p.absolute(folder)));
+      }
+    }
+
     final existingTracks = database.getAllTracks();
     final missingUris = <String>[];
     for (final t in existingTracks) {
       final uri = t.sourceUri;
-      if (t.providerId == 'local' && uri != null && !File(uri).existsSync()) {
+      if (t.providerId != 'local' || uri == null || uri.isEmpty) continue;
+      final trackPath = p.normalize(p.absolute(uri));
+      final belongsToScan = accessibleRoots.any(
+        (root) => p.isWithin(root, trackPath) || p.equals(root, trackPath),
+      );
+      if (belongsToScan && !File(uri).existsSync()) {
         missingUris.add(uri);
       }
     }
