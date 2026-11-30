@@ -31,13 +31,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
+from email_delivery import (
+    EmailDeliveryError,
+    ensure_delivery_configured,
+    send_account_token_email,
+)
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from nacl.exceptions import InvalidkeyError
 from nacl.pwhash import argon2id
 from pydantic import BaseModel, Field
-from email_delivery import EmailDeliveryError, ensure_delivery_configured, send_account_token_email
 from storage_adapter import WorkshopObjectStorage
 
 ENV = os.environ.get("SOUNDBLOOM_ENV", "development").strip().lower()
