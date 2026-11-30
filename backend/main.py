@@ -812,7 +812,7 @@ def logout_current(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict
     with db_session() as conn:
         conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE session_id = ?", (auth.session_id,))
         conn.execute(
-            "INSERT OR IGNORE INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?)",
+            "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
             (auth.jti, int(time.time()) + ACCESS_TTL_SECONDS),
         )
         _audit(conn, actor_user_id=auth.user_id, action="auth.logout", outcome="revoked", target_id=auth.session_id)
@@ -824,7 +824,7 @@ def logout_all_devices(auth: Annotated[AuthContext, Depends(_require_auth)]) -> 
     with db_session() as conn:
         conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE user_id = ?", (auth.user_id,))
         conn.execute(
-            "INSERT OR IGNORE INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?)",
+            "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
             (auth.jti, int(time.time()) + ACCESS_TTL_SECONDS),
         )
         _audit(conn, actor_user_id=auth.user_id, action="auth.logout_all", outcome="revoked_all")
@@ -1233,20 +1233,27 @@ def report_workshop_theme(
         row = conn.execute("SELECT id FROM workshop_themes WHERE id = ?", (theme_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Theme not found")
-        try:
-            conn.execute(
-                "INSERT INTO workshop_reports (id, theme_id, reporter_id, reason, created_at) VALUES (?, ?, ?, ?, ?)",
-                (secrets.token_hex(12), theme_id, auth.user_id, clean_reason, now),
-            )
+        # Portable SQLite/PostgreSQL upsert: duplicate reports must not inflate
+        # the report counter or trigger moderation.
+        inserted = conn.execute(
+            "INSERT INTO workshop_reports (id, theme_id, reporter_id, reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(theme_id, reporter_id) DO NOTHING",
+            (secrets.token_hex(12), theme_id, auth.user_id, clean_reason, now),
+        )
+        if inserted.rowcount > 0:
             conn.execute(
                 "UPDATE workshop_themes SET report_count = report_count + 1, "
                 "moderation_status = CASE WHEN report_count + 1 >= 3 THEN 'quarantined' ELSE moderation_status END "
                 "WHERE id = ?",
                 (theme_id,),
             )
-        except sqlite3.IntegrityError:
-            pass
-        _audit(conn, actor_user_id=auth.user_id, action="workshop.report", outcome="recorded", target_id=theme_id)
+        _audit(
+            conn,
+            actor_user_id=auth.user_id,
+            action="workshop.report",
+            outcome="recorded" if inserted.rowcount > 0 else "duplicate_ignored",
+            target_id=theme_id,
+        )
     return {"status": "reported"}
 
 
@@ -1445,7 +1452,7 @@ def export_account_data(auth: Annotated[AuthContext, Depends(_require_auth)]) ->
 def delete_account(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, str]:
     with db_session() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?)",
+            "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
             (auth.jti, int(time.time()) + ACCESS_TTL_SECONDS),
         )
         conn.execute("DELETE FROM users WHERE id = ?", (auth.user_id,))
