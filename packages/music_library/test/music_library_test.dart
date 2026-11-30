@@ -49,4 +49,46 @@ void main() {
     expect(alac.format.codec, 'ALAC');
     expect(alac.format.isLossless, isTrue);
   });
+  test('Partial rescans preserve tracks on other or disconnected folders', () async {
+    final fixturePath = p.normalize(
+      p.join(Directory.current.path, '..', '..', 'test-media', 'test_48k_24bit.wav'),
+    );
+    expect(File(fixturePath).existsSync(), isTrue);
+
+    final sandbox = await Directory.systemTemp.createTemp('soundbloom-scanner-');
+    addTearDown(() async {
+      if (await sandbox.exists()) {
+        await sandbox.delete(recursive: true);
+      }
+    });
+
+    final folderA = await Directory(p.join(sandbox.path, 'music-a')).create();
+    final folderB = await Directory(p.join(sandbox.path, 'music-b')).create();
+    final trackA = p.join(folderA.path, 'first.wav');
+    final trackB = p.join(folderB.path, 'second.wav');
+    await File(fixturePath).copy(trackA);
+    await File(fixturePath).copy(trackB);
+
+    final db = SoundBloomDatabase.openInMemory();
+    addTearDown(db.close);
+    final scanner = LocalLibraryScanner(database: db);
+
+    await scanner.scanFolders([folderA.path, folderB.path]);
+    expect(db.getAllTracks().map((t) => t.sourceUri), containsAll([trackA, trackB]));
+
+    // A deleted file inside the scanned folder is removed from the index.
+    await File(trackA).delete();
+    // A disconnected library location should keep its indexed metadata.
+    await folderB.delete(recursive: true);
+
+    final partial = await scanner.scanFolders([folderA.path]);
+    expect(partial.removedMissingCount, 1);
+    expect(db.getAllTracks().map((t) => t.sourceUri), isNot(contains(trackA)));
+    expect(db.getAllTracks().map((t) => t.sourceUri), contains(trackB));
+
+    final offline = await scanner.scanFolders([folderB.path]);
+    expect(offline.removedMissingCount, 0);
+    expect(db.getAllTracks().map((t) => t.sourceUri), contains(trackB));
+  });
+
 }
