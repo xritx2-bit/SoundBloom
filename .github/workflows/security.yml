@@ -29,6 +29,17 @@ jobs:
       - run: ruff check backend
       - run: python -m unittest discover -s backend -p "test_*.py" -v
 
+  music-library-rescan-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Test partial scans and disconnected music folders
+        working-directory: packages/music_library
+        run: |
+          dart pub get
+          dart test --name "Partial rescans preserve tracks on other or disconnected folders"
+
   native-and-flutter-security:
     runs-on: windows-latest
     steps:
