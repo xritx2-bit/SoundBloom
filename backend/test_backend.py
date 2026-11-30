@@ -340,5 +340,40 @@ class BackendSecurityTests(unittest.TestCase):
         self.assertEqual(len(synced_themes), 1)
 
 
+    def test_duplicate_workshop_reports_do_not_inflate_quarantine_count(self) -> None:
+        creator = self._register_and_login("theme-owner@example.com", "Theme Owner")
+        reporter = self._register_and_login("reporter-once@example.com", "Reporter")
+        owner_headers = {"Authorization": f"Bearer {creator['accessToken']}"}
+        reporter_headers = {"Authorization": f"Bearer {reporter['accessToken']}"}
+
+        published = self.client.post(
+            "/api/v1/workshop/themes",
+            headers=owner_headers,
+            json={
+                "name": "Quiet Glass",
+                "themeJson": '{"schemaVersion": 1, "name": "Quiet Glass"}',
+            },
+        )
+        self.assertEqual(published.status_code, 200)
+        theme_id = published.json()["id"]
+
+        for _ in range(3):
+            response = self.client.post(
+                f"/api/v1/workshop/themes/{theme_id}/report",
+                headers=reporter_headers,
+                json={"reason": "Needs review"},
+            )
+            self.assertEqual(response.status_code, 200)
+
+        with closing(sqlite3.connect(os.environ["SOUNDBLOOM_DB_PATH"])) as conn:
+            count, status = conn.execute(
+                "SELECT report_count, moderation_status FROM workshop_themes WHERE id = ?",
+                (theme_id,),
+            ).fetchone()
+        self.assertEqual(count, 1)
+        self.assertEqual(status, "approved")
+
+
+
 if __name__ == "__main__":
     unittest.main()
