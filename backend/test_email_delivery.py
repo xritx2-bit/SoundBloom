@@ -64,7 +64,7 @@ class EmailDeliveryTests(unittest.TestCase):
 
     def test_smtp_errors_do_not_expose_provider_details(self) -> None:
         with patch.dict(os.environ, SMTP_ENV, clear=True):
-            with patch("email_delivery.smtplib.SMTP_SSL", side_effect=OSError("secret-server-data")):
+            with patch("email_delivery.smtplib.SMTP_SSL", side_effect=OSError("smtp-timeout")):
                 with self.assertRaisesRegex(EmailDeliveryError, "^SMTP delivery failed$"):
                     send_account_token_email("listener@example.test", "D" * 32, purpose="verify")
 
