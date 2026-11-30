@@ -53,6 +53,29 @@ jobs:
           cmake -S packages/audio_engine/native -B packages/audio_engine/native/build
           cmake --build packages/audio_engine/native/build --config Release
           ./packages/audio_engine/native/build/Release/soundbloom_audio_security_tests.exe
+      - name: Resolve all Flutter/Dart workspace package dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Path packages -Directory | ForEach-Object {
+            $pubspec = Join-Path $_.FullName 'pubspec.yaml'
+            if (Test-Path $pubspec) {
+              Push-Location $_.FullName
+              try {
+                flutter pub get
+                if ($LASTEXITCODE -ne 0) { throw "pub get failed for $($_.Name)" }
+              } finally {
+                Pop-Location
+              }
+            }
+          }
+          Push-Location apps/desktop
+          try {
+            flutter pub get
+            if ($LASTEXITCODE -ne 0) { throw 'pub get failed for desktop' }
+          } finally {
+            Pop-Location
+          }
       - name: Run Dart/Flutter security suites & static analysis
         shell: pwsh
         run: |
