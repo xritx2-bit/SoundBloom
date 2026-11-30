@@ -11,7 +11,6 @@ from email_delivery import (
     send_account_token_email,
 )
 
-
 SMTP_ENV = {
     "SOUNDBLOOM_SMTP_HOST": "smtp.example.test",
     "SOUNDBLOOM_SMTP_PORT": "465",
