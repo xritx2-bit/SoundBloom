@@ -13,6 +13,7 @@ import struct
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from pathlib import Path
 
@@ -21,6 +22,7 @@ os.environ["SOUNDBLOOM_JWT_SECRET"] = "test-only-32-byte-minimum-hmac-secret-val
 os.environ["SOUNDBLOOM_DB_PATH"] = str(Path(tempfile.gettempdir()) / "soundbloom_backend_sec_test.sqlite3")
 
 from fastapi.testclient import TestClient
+import main as soundbloom_main
 from main import app, reset_security_state_for_tests
 
 
@@ -338,6 +340,90 @@ class BackendSecurityTests(unittest.TestCase):
         )
         synced_themes = self.client.get("/api/v1/sync/themes", headers=hr).json()
         self.assertEqual(len(synced_themes), 1)
+
+
+    def test_production_email_tokens_sent_and_not_returned(self) -> None:
+        self._register_and_login("reset-recipient@example.com", "Reset Recipient")
+        with (
+            patch.object(soundbloom_main, "ENV", "production"),
+            patch.object(soundbloom_main, "ensure_delivery_configured"),
+            patch.object(soundbloom_main, "send_account_token_email") as send,
+        ):
+            registered = self.client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "new-recipient@example.com",
+                    "display_name": "New Recipient",
+                    "password": "StrongPass!2026",
+                },
+            )
+            self.assertEqual(registered.status_code, 200)
+            self.assertNotIn("devVerificationToken", registered.json())
+
+            reset = self.client.post(
+                "/api/v1/auth/password-reset/request",
+                json={"email": "reset-recipient@example.com"},
+            )
+            self.assertEqual(reset.status_code, 200)
+            self.assertNotIn("devResetToken", reset.json())
+
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(send.call_args_list[0].args[0], "new-recipient@example.com")
+        self.assertEqual(send.call_args_list[0].kwargs["purpose"], "verify")
+        self.assertEqual(send.call_args_list[1].args[0], "reset-recipient@example.com")
+        self.assertEqual(send.call_args_list[1].kwargs["purpose"], "reset")
+
+    def test_production_registration_rolls_back_on_email_failure(self) -> None:
+        with (
+            patch.object(soundbloom_main, "ENV", "production"),
+            patch.object(soundbloom_main, "ensure_delivery_configured"),
+            patch.object(
+                soundbloom_main,
+                "send_account_token_email",
+                side_effect=soundbloom_main.EmailDeliveryError("SMTP unavailable"),
+            ),
+        ):
+            response = self.client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "unmailed@example.com",
+                    "display_name": "Unmailed",
+                    "password": "StrongPass!2026",
+                },
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("SMTP unavailable", response.text)
+        with closing(sqlite3.connect(os.environ["SOUNDBLOOM_DB_PATH"])) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE email = ?",
+                ("unmailed@example.com",),
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_production_registration_and_reset_fail_without_smtp(self) -> None:
+        with (
+            patch.object(soundbloom_main, "ENV", "production"),
+            patch.object(
+                soundbloom_main,
+                "ensure_delivery_configured",
+                side_effect=soundbloom_main.EmailDeliveryError("SMTP missing"),
+            ),
+        ):
+            registration = self.client.post(
+                "/api/v1/auth/register",
+                json={
+                    "email": "no-smtp@example.com",
+                    "display_name": "No SMTP",
+                    "password": "StrongPass!2026",
+                },
+            )
+            reset = self.client.post(
+                "/api/v1/auth/password-reset/request",
+                json={"email": "unknown@example.com"},
+            )
+        self.assertEqual(registration.status_code, 503)
+        self.assertEqual(reset.status_code, 503)
+
 
 
 if __name__ == "__main__":
