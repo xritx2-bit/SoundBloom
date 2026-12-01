@@ -34,13 +34,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Audio Studio'), findsOneWidget);
-    expect(find.byType(FrequencyResponseChart), findsOneWidget);
+    expect(find.text('Equalizer'), findsOneWidget);
     expect(find.text('Enable DSP'), findsOneWidget);
 
     await tester.tap(find.text('Enable DSP'));
     await tester.pumpAndSettle();
     expect(bitPerfect, isFalse);
+
+    // Expand advanced equalizer controls (chart, preamp, AutoEQ import)
+    await tester.scrollUntilVisible(
+      find.text('Advanced equalizer'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('Advanced equalizer'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FrequencyResponseChart), findsOneWidget);
 
     // Import AutoEQ text
     await tester.scrollUntilVisible(

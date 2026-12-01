@@ -1328,7 +1328,20 @@ class _HomeView extends StatelessWidget {
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final tag in const ['Global', 'Hindi', 'Punjabi', 'Tamil', 'Lo-Fi'])
+            for (final tag in const [
+              'Global',
+              'Hindi',
+              'Punjabi',
+              'Tamil',
+              'Telugu',
+              'Spanish',
+              'Arabic',
+              'Japanese',
+              'Korean',
+              'French',
+              'Lo-Fi',
+              'Classical',
+            ])
               ChoiceChip(
                 label: Text(tag),
                 selected: controller.trendingTag == tag,

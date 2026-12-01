@@ -131,7 +131,7 @@ void main() {
     // Navigate to Audio Studio & Theme Studio
     await tester.tap(find.text('Audio Studio').first);
     await tester.pumpAndSettle();
-    expect(find.text('10-Band GEQ'), findsOneWidget);
+    expect(find.text('Graphic EQ'), findsOneWidget);
 
     await tester.tap(find.text('Theme Studio').first);
     await tester.pumpAndSettle();

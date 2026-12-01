@@ -968,16 +968,45 @@ class SoundBloomShellController extends ChangeNotifier
       final ia = InternetArchiveCatalogProvider();
       final radio = RadioBrowserProvider();
 
-      if (langOrTag == null || langOrTag == 'lofi' || langOrTag == 'english') {
-        results.addAll(await audius.fetchTrending(limit: 12));
-        results.addAll(await ia.fetchTrending(limit: 6));
+      if (langOrTag == null) {
+        final batches = await Future.wait(<Future<List<Track>>>[
+          audius
+              .fetchTrending(limit: 12)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+          ia
+              .fetchTrending(limit: 6)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+          radio
+              .fetchTrending(limit: 8)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+        ]);
+        for (final batch in batches) {
+          results.addAll(batch);
+        }
       } else {
-        // Regional Indian & genre-filtered search across authorized global providers
-        final audiusRes = await audius.search(tag, limit: 10);
-        results.addAll(audiusRes.tracks);
-        final radioStations =
-            await radio.fetchTrending(languageOrTag: langOrTag, limit: 8);
-        results.addAll(radioStations);
+        // Regional, international & genre-filtered discovery across authorized global providers
+        final batches = await Future.wait(<Future<List<Track>>>[
+          audius
+              .search(tag, limit: 10)
+              .then((res) => res.tracks)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+          ia
+              .search(tag, limit: 4)
+              .then((res) => res.tracks)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+          radio
+              .fetchTrending(languageOrTag: langOrTag, limit: 8)
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => const <Track>[]),
+        ]);
+        for (final batch in batches) {
+          results.addAll(batch);
+        }
       }
       if (!_disposed) {
         _trendingTracks = results;

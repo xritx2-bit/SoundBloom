@@ -1048,7 +1048,19 @@ class _MobileSearchTabState extends State<_MobileSearchTab> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final tag in const ['Hindi', 'Punjabi', 'Tamil', 'Lo-Fi', 'Ambient', 'Classical'])
+                for (final tag in const [
+                  'Hindi',
+                  'Punjabi',
+                  'Tamil',
+                  'Telugu',
+                  'Spanish',
+                  'Arabic',
+                  'Japanese',
+                  'Korean',
+                  'Lo-Fi',
+                  'Ambient',
+                  'Classical',
+                ])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
