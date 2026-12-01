@@ -668,6 +668,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     if (track == null) return;
     final seq = ++_lyricsRequestSeq;
     await _fetchRemoteLyricsForTrack(track, seq);
+    if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
     if (_currentLyrics.lines.isNotEmpty) {
       _db.saveTrackLyrics(
         trackId: track.id,
@@ -687,6 +688,8 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       _removeCurrentLyrics();
       return;
     }
+    ++_lyricsRequestSeq;
+    _lyricsLoading = false;
     _db.saveTrackLyrics(
       trackId: track.id,
       rawText: clean,
@@ -700,7 +703,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   void _removeCurrentLyrics() {
     final track = _queue.currentTrack;
     if (track != null) _db.deleteTrackLyrics(track.id);
-    setState(() => _setParsedLyrics(''));
+    setState(_loadSidecarLyricsForCurrentTrack);
   }
 
   Future<String?> _pickFileContent() async {
@@ -713,6 +716,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   }
 
   Future<void> _showMobileLyricsDialog(BuildContext context) async {
+    final trackId = _queue.currentTrack?.id;
     final ctrl = TextEditingController(text: _currentLyricsRaw);
     try {
       final result = await showDialog<String>(
@@ -758,7 +762,9 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
           ],
         ),
       );
-      if (result != null) _saveManualLyrics(result);
+      if (result != null && mounted && _queue.currentTrack?.id == trackId) {
+        _saveManualLyrics(result);
+      }
     } finally {
       ctrl.dispose();
     }
