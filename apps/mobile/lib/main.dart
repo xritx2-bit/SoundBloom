@@ -565,37 +565,12 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       return;
     }
 
-    // 1) Stored SQLite manual/cached lyrics
     final stored = _db.getTrackLyrics(track.id);
-    if (stored != null && stored.rawText.trim().isNotEmpty) {
-      _setParsedLyrics(
-        stored.rawText,
-        offset: Duration(milliseconds: stored.timingOffsetMs),
-      );
+    if (stored != null && (stored.isManual || widget.inMemoryStorage) && stored.rawText.trim().isNotEmpty) {
+      _setParsedLyrics(stored.rawText, offset: Duration(milliseconds: stored.timingOffsetMs));
       return;
     }
-
-    // 2) Local sidecar .lrc / .ttml / .txt file
     final candidatePath = _trackFilePaths[track.id] ?? track.sourceUri;
-    if (candidatePath != null &&
-        !candidatePath.startsWith('content://') &&
-        !candidatePath.startsWith('http')) {
-      final dot = candidatePath.lastIndexOf('.');
-      final stem = dot > 0 ? candidatePath.substring(0, dot) : candidatePath;
-      for (final ext in const ['.lrc', '.ttml', '.txt']) {
-        final f = File('$stem$ext');
-        if (f.existsSync()) {
-          try {
-            final content = f.readAsStringSync();
-            if (content.trim().isNotEmpty) {
-              _setParsedLyrics(content);
-              return;
-            }
-          } catch (_) {}
-        }
-      }
-    }
-
     _setParsedLyrics('');
     if (!widget.inMemoryStorage) {
       unawaited(_loadAsyncLyricsForTrack(track, seq, candidatePath));
@@ -625,6 +600,36 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       } catch (_) {}
     }
 
+    if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
+    // Local sidecar .lrc / .ttml / .txt file
+    if (_isLocalTrack(track) && candidatePath != null &&
+        !candidatePath.startsWith('content://') &&
+        !candidatePath.startsWith('http')) {
+      final dot = candidatePath.lastIndexOf('.');
+      final stem = dot > 0 ? candidatePath.substring(0, dot) : candidatePath;
+      for (final ext in const ['.lrc', '.ttml', '.txt']) {
+        final f = File('$stem$ext');
+        if (f.existsSync()) {
+          try {
+            if (await f.length() > 512 * 1024) continue;
+            final content = await f.readAsString();
+            if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
+            if (content.trim().isNotEmpty) {
+              setState(() => _setParsedLyrics(content));
+              return;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+
+    if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
+    final cached = _db.getTrackLyrics(track.id);
+    if (cached != null && cached.rawText.trim().isNotEmpty) {
+      setState(() => _setParsedLyrics(cached.rawText, offset: Duration(milliseconds: cached.timingOffsetMs)));
+      return;
+    }
     if (track.providerId != 'radio_browser') {
       await _fetchRemoteLyricsForTrack(track, seq);
     }
