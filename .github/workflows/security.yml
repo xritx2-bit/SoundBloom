@@ -89,6 +89,25 @@ jobs:
               Pop-Location
             }
           }
+      - name: Generate synthetic audio fixtures (not committed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'FFmpeg installation failed' }
+            $env:Path += ";$env:ChocolateyInstall\bin"
+          }
+          New-Item -ItemType Directory -Force test-media | Out-Null
+          function New-Fixture($name, $rate, $codec, $extra) {
+            & ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=${rate}:duration=1" -metadata "title=HiRes Sine 96k" -metadata "artist=SoundBloom Test" -c:a $codec @extra "test-media/$name"
+            if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed: $name" }
+          }
+          New-Fixture 'test_96k_24bit.flac' 96000 'flac' @('-sample_fmt','s32','-bits_per_raw_sample','24')
+          New-Fixture 'test_48k_24bit.wav' 48000 'pcm_s24le' @()
+          New-Fixture 'test_320k.mp3' 44100 'libmp3lame' @('-b:a','320k')
+          New-Fixture 'test_alac.m4a' 44100 'alac' @()
+          foreach ($i in 1..5) { New-Fixture "fixture_$i.wav" 44100 'pcm_s16le' @() }
       - name: Run Dart/Flutter security suites & static analysis
         shell: pwsh
         run: |
