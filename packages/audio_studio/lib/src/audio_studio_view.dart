@@ -107,11 +107,9 @@ class _AudioStudioViewState extends State<AudioStudioView> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Audio Studio', style: theme.textTheme.headlineMedium),
+                Text('Equalizer', style: theme.textTheme.headlineMedium),
                 Text(
-                  widget.activeDeviceName != null
-                      ? 'Active Endpoint: ${widget.activeDeviceName}'
-                      : '64-bit Float Parametric DSP & IEM Profiles',
+                  'Adjust your sound',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -121,7 +119,7 @@ class _AudioStudioViewState extends State<AudioStudioView> {
               runSpacing: 8,
               children: [
                 ChoiceChip(
-                  label: const Text('10-Band GEQ'),
+                  label: const Text('Graphic EQ'),
                   selected: !_parametricMode,
                   onSelected: (_) => setState(() => _parametricMode = false),
                 ),
@@ -131,7 +129,7 @@ class _AudioStudioViewState extends State<AudioStudioView> {
                   onSelected: (_) => setState(() => _parametricMode = true),
                 ),
                 FilterChip(
-                  label: Text(cfg.bypass ? 'DSP Bypassed' : 'DSP Active'),
+                  label: Text(cfg.bypass ? 'EQ Off' : 'EQ On'),
                   selected: !cfg.bypass,
                   onSelected: (active) =>
                       widget.onConfigChanged(cfg.copyWith(bypass: !active)),
@@ -166,101 +164,25 @@ class _AudioStudioViewState extends State<AudioStudioView> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
-        LiquidGlassSurface(
-          padding: const EdgeInsets.all(14),
-          cornerRadius: 16,
-          child: FrequencyResponseChart(
-            config: cfg,
-            sampleRateHz: widget.sampleRateHz,
-          ),
-        ),
-        const SizedBox(height: 14),
-        // Presets + Safe Preamp + Balance + Crossfeed
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            SizedBox(
-              width: 300,
-              child: DropdownButtonFormField<String>(
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  isDense: true,
-                  labelText: 'EQ / IEM Target Preset',
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  for (final p in allProfiles)
-                    DropdownMenuItem(
-                      value: p.id,
-                      child: Text(
-                        '${p.name} (${p.deviceType})',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (id) {
-                  if (id == null) return;
-                  final match = allProfiles.firstWhere((p) => p.id == id);
-                  _applyPreset(match);
-                },
-              ),
-            ),
-            FilledButton.tonal(
-              onPressed: () {
-                final rec = cfg.recommendedPreampDb(sampleRateHz: widget.sampleRateHz);
-                widget.onConfigChanged(
-                  cfg.copyWith(preampDb: double.parse(rec.toStringAsFixed(1))),
-                );
-              },
-              child: Text(
-                'Auto Headroom (${cfg.recommendedPreampDb(sampleRateHz: widget.sampleRateHz).toStringAsFixed(1)} dB)',
-              ),
-            ),
-            FilterChip(
-              label: const Text('Crossfeed'),
-              selected: cfg.crossfeedEnabled,
-              onSelected: (v) =>
-                  widget.onConfigChanged(cfg.copyWith(crossfeedEnabled: v)),
-            ),
-            FilterChip(
-              label: const Text('Clipping Limiter'),
-              selected: cfg.limiterEnabled,
-              onSelected: (v) =>
-                  widget.onConfigChanged(cfg.copyWith(limiterEnabled: v)),
-            ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Preset', border: OutlineInputBorder()),
+          items: [
+            for (final p in allProfiles)
+              DropdownMenuItem(value: p.id, child: Text(p.name, overflow: TextOverflow.ellipsis)),
           ],
+          onChanged: (id) {
+            if (id != null) _applyPreset(allProfiles.firstWhere((p) => p.id == id));
+          },
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: _LabeledSlider(
-                label: 'Preamp: ${cfg.preampDb.toStringAsFixed(1)} dB',
-                value: cfg.preampDb,
-                min: -18.0,
-                max: 6.0,
-                onChanged: (v) => widget.onConfigChanged(
-                  cfg.copyWith(preampDb: double.parse(v.toStringAsFixed(1))),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: _LabeledSlider(
-                label: 'L/R Balance: ${cfg.balance.toStringAsFixed(2)}',
-                value: cfg.balance,
-                min: -1.0,
-                max: 1.0,
-                onChanged: (v) => widget.onConfigChanged(
-                  cfg.copyWith(balance: double.parse(v.toStringAsFixed(2))),
-                ),
-              ),
-            ),
-          ],
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () => widget.onConfigChanged(cfg.copyWith(
+            bands: BuiltInEqPresets.tenBandFromGains(List<double>.filled(10, 0)),
+            preampDb: 0,
+          )),
+          child: const Text('Reset equalizer'),
         ),
         const SizedBox(height: 14),
         if (!_parametricMode)
@@ -357,6 +279,12 @@ class _AudioStudioViewState extends State<AudioStudioView> {
               ],
             ),
           ),
+        ExpansionTile(
+          title: const Text('Advanced equalizer'),
+          children: [
+            FrequencyResponseChart(config: cfg, sampleRateHz: widget.sampleRateHz),
+            _LabeledSlider(label: 'Preamp', value: cfg.preampDb, min: -18, max: 6,
+              onChanged: (v) => widget.onConfigChanged(cfg.copyWith(preampDb: v))),
         const SizedBox(height: 14),
         LiquidGlassSurface(
           padding: const EdgeInsets.all(14),
@@ -402,6 +330,8 @@ class _AudioStudioViewState extends State<AudioStudioView> {
               ],
             ],
           ),
+        ),
+          ],
         ),
       ],
     );
