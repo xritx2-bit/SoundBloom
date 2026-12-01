@@ -1,9 +1,11 @@
 package app.soundbloom.soundbloom_mobile
 
 import android.Manifest
+import android.app.Activity
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -27,18 +29,24 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.nio.charset.StandardCharsets
 
 class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "app.soundbloom.mobile/audio"
         private const val REQ_AUDIO_PERMISSION = 4001
+        private const val REQ_OPEN_DOCUMENT = 4002
+        private const val REQ_CREATE_DOCUMENT = 4003
     }
 
     private var methodChannel: MethodChannel? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var pendingMediaStoreResult: MethodChannel.Result? = null
+    private var pendingOpenFileResult: MethodChannel.Result? = null
+    private var pendingSaveFileResult: MethodChannel.Result? = null
+    private var pendingSaveContent: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var audioDeviceCallback: AudioDeviceCallback? = null
 
@@ -171,6 +179,32 @@ class MainActivity : FlutterActivity() {
                 "updateMedia3Metadata", "clearMedia3Metadata", "releaseMedia3Session" -> {
                     result.success(null)
                 }
+                "pickOpenFile" -> {
+                    pendingOpenFileResult?.success(null)
+                    pendingOpenFileResult = result
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(
+                            Intent.EXTRA_MIME_TYPES,
+                            arrayOf("text/plain", "application/xml", "text/xml", "application/json", "application/octet-stream"),
+                        )
+                    }
+                    startActivityForResult(intent, REQ_OPEN_DOCUMENT)
+                }
+                "pickSaveFile" -> {
+                    val suggestedName = call.argument<String>("suggestedName") ?: "theme.sbtheme"
+                    val content = call.argument<String>("content") ?: ""
+                    pendingSaveFileResult?.success(false)
+                    pendingSaveFileResult = result
+                    pendingSaveContent = content
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_TITLE, suggestedName)
+                    }
+                    startActivityForResult(intent, REQ_CREATE_DOCUMENT)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -289,6 +323,49 @@ class MainActivity : FlutterActivity() {
                 res.success(queryMediaStoreAudio())
             } else {
                 res.error("PERMISSION_DENIED", "Audio library permission denied by user.", null)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_OPEN_DOCUMENT) {
+            val res = pendingOpenFileResult ?: return
+            pendingOpenFileResult = null
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                res.success(null)
+                return
+            }
+            val uri = data.data!!
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.readNBytes(512 * 1024)
+                }
+                if (bytes == null) {
+                    res.success(null)
+                } else {
+                    res.success(String(bytes, StandardCharsets.UTF_8))
+                }
+            } catch (e: Exception) {
+                res.error("READ_FAILED", e.message, null)
+            }
+        } else if (requestCode == REQ_CREATE_DOCUMENT) {
+            val res = pendingSaveFileResult ?: return
+            val content = pendingSaveContent
+            pendingSaveFileResult = null
+            pendingSaveContent = null
+            if (resultCode != Activity.RESULT_OK || data?.data == null || content == null) {
+                res.success(false)
+                return
+            }
+            try {
+                contentResolver.openOutputStream(data.data!!)?.use { out ->
+                    out.write(content.toByteArray(StandardCharsets.UTF_8))
+                }
+                res.success(true)
+            } catch (e: Exception) {
+                res.error("WRITE_FAILED", e.message, null)
             }
         }
     }

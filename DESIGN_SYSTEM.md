@@ -1,32 +1,21 @@
 # SoundBloom Design System Specification
 
 ## 1. Visual Philosophy
-SoundBloom pairs Spotify-grade clarity with an original **Liquid Glass** aesthetic inspired by [references/interface.mp4](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/references/interface.mp4), [references/lyrics.mp4](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/references/lyrics.mp4), and the approved three-petal glass bloom logo ([references/logo.png](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/references/logo.png)).
+SoundBloom delivers a calm, music-first consumer interface built around four integrated themes (**Soft Light** default, **Liquid Glass**, **Midnight Minimal**, and **AMOLED**) and the official SoundBloom lotus/bloom mark ([logo.png](file:///c:/Users/xritx/OneDrive/Desktop/SoundBloom/references/logo.png)). Aurora ambient edge lighting has been completely removed in favor of restrained surfaces and focal artwork-matched depth.
 
-## 2. Color & Appearance Tokens
-- **Brand Ice-Blue:** `#38BDF8`
-- **Brand Violet:** `#8B5CF6`
-- **Deep Midnight Canvas (Dark):** `#070B14` → `#0B1526` atmospheric gradient
-- **Pure Frost Canvas (Light):** `#EEF4FB` → `#E2ECF7` atmospheric gradient
-- **Glass Surface (Dark):** `rgba(255, 255, 255, 0.08–0.14)` fill + `rgba(255, 255, 255, 0.16)` top specular rim
-- **Glass Surface (Light):** `rgba(255, 255, 255, 0.56–0.72)` fill + `rgba(255, 255, 255, 0.85)` rim
-- **Dynamic Artwork Accent:** Smoothly interpolated primary & secondary palette extracted from current track artwork.
-- **Low-Power / Opaque Fallback:** Disables `BackdropFilter`/fragment blur and renders solid high-contrast surfaces (`#101726` dark, `#F8FAFC` light) with `1 px` hairline borders.
+## 2. Four Built-In Themes & Accessibility
+- **Soft Light (Default):** Warm paper canvas (`#F7F6F2`), secondary surface (`#EFEDE7`), crisp white cards (`#FFFFFF`), charcoal ink (`#202124`), muted secondary text (`#5F615C`), sage green accent (`#789A88`), `18 px` rounded corners.
+- **Liquid Glass:** Translucent frosted panels (`20 px` blur radius, `14%` surface tint, hairline specular border) over deep atmospheric blues (`#0B111E` / `#111B2E`).
+- **Midnight Minimal:** Clean matte charcoal (`#121212` primary, `#181818` secondary, `#222222` cards) with restrained blue accent (`#7CA7D9`).
+- **AMOLED:** True `#000000` black canvas paired with `#141417` subtle dark-gray surfaces (`0 px` shadow elevation for crisp OLED power efficiency).
+- **Accessible & System Integration:** Automatic contrast verification (`ensureAccessibleContrast`), **Match System Theme (Light / Dark)**, **Low-Power Opaque Fallback**, **Reduced Motion**, **High Contrast Mode**, and font scaling (`0.85x–1.35x`).
 
-## 3. Glass Geometry & Motion Tokens
-- **Panel Corner Radius:** `20 px` default (configurable `18–28 px` in Theme Studio)
-- **Pill Radius:** `999 px` (search bar, chips, active nav pill, floating fullscreen controls)
-- **Background Blur:** `24 px` default (configurable `20–40 px`)
-- **Motion Durations:**
-  - Hover lift (`-4 px` Y translation): `150 ms` ease-out
-  - Play/Pause icon morph: `220 ms`
-  - Page transition: `300 ms`
-  - Glass panel expansion: `400 ms`
-  - Artwork crossfade: `600 ms`
-  - Immersive fullscreen transition: `700 ms`
-  - Aurora ambient cycle: `10 s` (configurable `8–15 s`)
-- **Reduced Motion:** Collapses transitions to short `100 ms` opacity crossfades and switches Aurora to static ambient gradient.
+## 3. Now Playing Effects & Typography
+- **Layouts:** **Immersive Artwork** (centered artwork + track metadata + synchronized visual effect canvas) and **Lyrics Focus** (synchronized typography stage + compact header/controls).
+- **Music-Reactive Effects (`AudioAnalysisFrame` PCM/FFT driven):** **Pulse Ring**, **Liquid Motion** (default), **Waveform**, **Silk Flow**, **Ripple**, plus **Off**.
+- **Album Artwork Effects:** **Floating Artwork**, **Artwork Diffusion** (default, localized radial artwork palette extraction via `ArtworkColorExtractor`), **Cinematic Depth**, plus **Off**.
+- **Synchronized Lyrics Animation Styles:** **Word Flow** (default), **Ink Fill**, **Soft Focus**, **Poetry**, **Cinematic Focus**, plus **Static**.
 
 ## 4. Technical Iconography
-- Geometric, uniform `1.5 px` stroke width, rounded stroke caps & joins, zero decorative clutter.
-- Animated interactive states for Play/Pause morph, Shuffle, Repeat (`off` / `queue` / `track`), Heart/Like pulse, and crisp DAC / Bit-Perfect status badges.
+- Geometric, uniform `1.5 px` stroke width (`packages/design_system/assets/icons/`), rounded caps and joins, zero decorative clutter.
+- Animated Play/Pause morph, Shuffle, Repeat (`off` / `queue` / `track`), Heart/Like, Effects, Equalizer, and crisp hardware audio badges.

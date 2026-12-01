@@ -20,16 +20,17 @@ Welcome to **SoundBloom** — *Music in its purest form.*
 
 ---
 
-## 3. Audio Studio & High-Resolution Output
-- Open **Audio Studio** to switch between a **10-Band Graphic EQ** and **Parametric EQ**, inspect the live frequency-response graph, select headphone/IEM target presets, or import EqualizerAPO `.txt` AutoEQ profiles.
-- On Windows, visit **Settings** to pick your speaker or USB DAC, enable **WASAPI Exclusive Mode** and **Bit-Perfect Mode** for unresampled playback up to `192 kHz+`, or configure tray minimization and UI refresh caps (`30–144 FPS`).
+## 3. Equalizer & Audio Output
+- Open **Equalizer** to toggle EQ processing, choose from 12 consumer presets (**Flat**, **Bass Boost**, **Deep Bass**, **Treble Boost**, **Vocal**, **Pop**, **Rock**, **Hip-Hop**, **Electronic**, **Classical**, **Jazz**, **Custom**), adjust the 10-band sliders (which automatically switch to **Custom**), or expand **Advanced equalizer** for parametric/AutoEQ tuning and balance/headroom adjustments.
+- On Windows, visit **Settings -> Audio Output** to choose speakers/headphones or expand **Advanced audio output** for optional WASAPI Exclusive / Bit-Perfect routing.
 
 ---
 
-## 4. Animated Lyrics, Immersive Fullscreen & Themes
-- Press **F11** (Windows) or tap the wave icon (Android) to enter **Immersive Fullscreen** with adaptive album-art **Aurora** lighting and visualizers.
-- Switch between five synchronized lyric styles: **Kinetic**, **Cinematic**, **Fluid**, **Experimental**, and **Monochrome** (supports `.lrc`, word-level Enhanced LRC, `.ttml`, sidecar files, and automatic `LRCLIB` lookup).
-- Open **Theme Studio** to customize Liquid Glass blur, opacity, radius, Aurora palette, export/import `.sbtheme` files, or browse & review community themes in the **SoundBloom Workshop**.
+## 4. Now Playing, Visual Effects, Lyrics & Theme Studio
+- Press **F11** (Windows) or tap the Effects button (Android) to open fullscreen **Now Playing**.
+- Switch independently between **Immersive Artwork** and **Lyrics Focus** layouts, 5 music-reactive effects (**Pulse Ring**, **Liquid Motion**, **Waveform**, **Silk Flow**, **Ripple**, or **Off**), 3 artwork effects (**Floating Artwork**, **Artwork Diffusion**, **Cinematic Depth**, or **Off**), and 5 synchronized lyrics styles (**Word Flow**, **Ink Fill**, **Soft Focus**, **Poetry**, **Cinematic Focus**, plus **Static**).
+- **Automatic & Manual Lyrics:** Online tracks fetch synced lyrics automatically (`LRCLIB`) with a **Retry** option when unavailable; local files load SQLite manual lyrics, sidecar `.lrc`/`.ttml`/`.txt`, and embedded tags, and offer **Add Lyrics**, **Find Lyrics Online**, and a 3-dot menu (**Edit Lyrics**, **Replace Lyrics**, **Adjust Timing**, **Remove Lyrics**).
+- **Theme Studio & Workshop:** Choose between **Soft Light** (default), **Liquid Glass**, **Midnight Minimal**, and **AMOLED**, enable **Match System Theme**, customize colors/effects/typography with **Undo/Redo** and the 5-tab **Sample Preview**, import/export `.sbtheme` files, and browse or publish community themes in the **Workshop**.
 
 ---
 

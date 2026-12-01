@@ -105,11 +105,19 @@ void main() {
     );
     expect(find.text('HiRes Sine 96k'), findsOneWidget);
 
-    // Navigate to Settings and toggle Low-Power Opaque mode
+    // Navigate to Settings and verify redesigned sections + Low-Power Opaque mode
     await tester.tap(find.text('Settings').first);
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Low-Power Opaque Fallback'),
+      180,
+      scrollable: find.descendant(
+        of: find.byKey(const Key('settings_list_view')),
+        matching: find.byType(Scrollable),
+      ),
+    );
     expect(find.text('Low-Power Opaque Fallback'), findsOneWidget);
-    expect(find.text('WASAPI Exclusive Mode'), findsOneWidget);
+    expect(find.text('Advanced audio output'), findsOneWidget);
 
     await tester.tap(find.text('Low-Power Opaque Fallback'));
     await tester.pumpAndSettle();
@@ -126,29 +134,33 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
-    expect(find.text('No Synchronized Lyrics'), findsOneWidget);
+    expect(find.text('No Track Playing'), findsOneWidget);
 
-    // Navigate to Audio Studio & Theme Studio
-    await tester.tap(find.text('Audio Studio').first);
+    // Navigate to Equalizer & Theme Studio
+    await tester.tap(find.text('Equalizer').first);
     await tester.pumpAndSettle();
-    expect(find.text('Graphic EQ'), findsOneWidget);
+    expect(find.text('Equalizer'), findsWidgets);
+    expect(find.text('Flat'), findsOneWidget);
 
     await tester.tap(find.text('Theme Studio').first);
-    await tester.pumpAndSettle();
-    expect(find.text('Export .sbtheme JSON'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Theme Studio'), findsWidgets);
 
-    // Toggle fullscreen with F11 (Aurora animation runs continuously) and exit with Escape
+    // Toggle fullscreen Now Playing with F11, switch to Lyrics Focus, and exit with Escape
     await tester.sendKeyEvent(LogicalKeyboardKey.f11);
     await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('No Lyrics Available'), findsOneWidget);
+    expect(find.text('Artwork'), findsOneWidget);
+    await tester.tap(find.text('Lyrics').last);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('No lyrics available'), findsOneWidget);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(find.text('No Lyrics Available'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('No lyrics available'), findsNothing);
   });
 
   testWidgets(
-      'Background playback suspends Liquid Glass & Aurora when hidden/minimized and restores immediately',
+      'Background playback suspends Liquid Glass & visual effects when hidden/minimized and restores immediately',
       (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -161,12 +173,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Foreground Liquid Glass active initially
-    expect(find.byType(BackdropFilter), findsWidgets);
-
-    // Navigate to Settings and verify Background Playback settings controls render
+    // Soft Light is default; switch to Liquid Glass so translucent BackdropFilter is active
     await tester.tap(find.text('Settings').first);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Liquid Glass').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsWidgets);
+
+    // Verify Background Playback settings controls render cleanly (zero Aurora mentions)
     await tester.scrollUntilVisible(
       find.text('Close Button Minimizes to Tray'),
       180,
@@ -177,24 +191,30 @@ void main() {
     );
     expect(find.text('Minimize to System Tray'), findsOneWidget);
     expect(find.text('Close Button Minimizes to Tray'), findsOneWidget);
+    expect(find.text('Suspend Visual Effects in Background'), findsOneWidget);
 
-    // Open fullscreen Aurora so both Liquid Glass & Aurora overlay can be tested on suspend
-    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.byType(AuroraAmbientOverlay), findsOneWidget);
-
-    // Simulate minimize/hide to Windows tray -> suspends BackdropFilter + Aurora shaders immediately
+    // Hide to tray in shell -> BackdropFilter suspends; showMainWindow -> restores
     await adapter.hideToTray();
     await tester.pump();
     expect(adapter.hideCount, 1);
-    expect(find.byType(AuroraAmbientOverlay), findsNothing);
     expect(find.byType(BackdropFilter), findsNothing);
 
-    // Restore from tray -> immediately restores Aurora & Liquid Glass rendering
     await adapter.showMainWindow();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.byType(AuroraAmbientOverlay), findsOneWidget);
     expect(find.byType(BackdropFilter), findsWidgets);
+
+    // Open fullscreen Now Playing -> SoundBloomVisualEffectCanvas suspends & restores cleanly
+    await tester.sendKeyEvent(LogicalKeyboardKey.f11);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(SoundBloomVisualEffectCanvas), findsOneWidget);
+
+    await adapter.hideToTray();
+    await tester.pump();
+    expect(find.byType(SoundBloomVisualEffectCanvas), findsNothing);
+
+    await adapter.showMainWindow();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(SoundBloomVisualEffectCanvas), findsOneWidget);
   });
 
   test('ShellController remote media commands control seek, config, and preserve DSP in background', () async {

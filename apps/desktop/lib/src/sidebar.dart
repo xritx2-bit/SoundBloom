@@ -24,7 +24,7 @@ const _libraryItems = <_NavItemSpec>[
 ];
 
 const _studioItems = <_NavItemSpec>[
-  _NavItemSpec(NavDestination.audioStudio, TechnicalIconName.eq),
+  _NavItemSpec(NavDestination.equalizer, TechnicalIconName.eq),
   _NavItemSpec(NavDestination.themeStudio, TechnicalIconName.palette),
   _NavItemSpec(NavDestination.settings, TechnicalIconName.settings),
 ];

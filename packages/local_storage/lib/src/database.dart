@@ -29,7 +29,7 @@ class SoundBloomDatabase {
   SoundBloomDatabase._(this._db);
 
   final Database _db;
-  static const int currentSchemaVersion = 2;
+  static const int currentSchemaVersion = 3;
 
   static SoundBloomDatabase openFile(String path) {
     ensureSqliteInitialized();
@@ -195,6 +195,39 @@ class SoundBloomDatabase {
         _db.execute(
           'INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?);',
           [2, DateTime.now().millisecondsSinceEpoch],
+        );
+        _db.execute('COMMIT;');
+      } catch (_) {
+        _db.execute('ROLLBACK;');
+        rethrow;
+      }
+    }
+
+    if (appliedVersion < 3) {
+      _db.execute('BEGIN;');
+      try {
+        _db.execute('''
+          CREATE TABLE IF NOT EXISTS track_lyrics (
+            track_id TEXT PRIMARY KEY,
+            raw_text TEXT NOT NULL,
+            timing_offset_ms INTEGER NOT NULL DEFAULT 0,
+            is_manual INTEGER NOT NULL DEFAULT 1,
+            source_label TEXT NOT NULL DEFAULT 'manual',
+            updated_ms INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS workshop_favorites (
+            theme_id TEXT PRIMARY KEY,
+            added_ms INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS followed_creators (
+            author_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            followed_ms INTEGER NOT NULL
+          );
+        ''');
+        _db.execute(
+          'INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?, ?);',
+          [3, DateTime.now().millisecondsSinceEpoch],
         );
         _db.execute('COMMIT;');
       } catch (_) {
@@ -594,6 +627,110 @@ class SoundBloomDatabase {
     _db.execute('DELETE FROM encrypted_secrets;');
   }
 
+  void saveTrackLyrics({
+    required String trackId,
+    required String rawText,
+    int timingOffsetMs = 0,
+    bool isManual = true,
+    String sourceLabel = 'manual',
+  }) {
+    _db.execute(
+      '''
+      INSERT INTO track_lyrics (track_id, raw_text, timing_offset_ms, is_manual, source_label, updated_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(track_id) DO UPDATE SET
+        raw_text = excluded.raw_text,
+        timing_offset_ms = excluded.timing_offset_ms,
+        is_manual = excluded.is_manual,
+        source_label = excluded.source_label,
+        updated_ms = excluded.updated_ms;
+      ''',
+      [
+        trackId,
+        rawText,
+        timingOffsetMs.clamp(-30000, 30000),
+        isManual ? 1 : 0,
+        sourceLabel,
+        DateTime.now().millisecondsSinceEpoch,
+      ],
+    );
+  }
+
+  StoredTrackLyrics? getTrackLyrics(String trackId) {
+    final rows = _db.select(
+      'SELECT track_id, raw_text, timing_offset_ms, is_manual, source_label, updated_ms '
+      'FROM track_lyrics WHERE track_id = ?;',
+      [trackId],
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    return StoredTrackLyrics(
+      trackId: r['track_id'] as String,
+      rawText: r['raw_text'] as String,
+      timingOffsetMs: (r['timing_offset_ms'] as int?) ?? 0,
+      isManual: (r['is_manual'] as int? ?? 1) == 1,
+      sourceLabel: (r['source_label'] as String?) ?? 'manual',
+      updatedAtMs: (r['updated_ms'] as int?) ?? 0,
+    );
+  }
+
+  void updateTrackLyricsOffset(String trackId, int timingOffsetMs) {
+    _db.execute(
+      'UPDATE track_lyrics SET timing_offset_ms = ?, updated_ms = ? WHERE track_id = ?;',
+      [
+        timingOffsetMs.clamp(-30000, 30000),
+        DateTime.now().millisecondsSinceEpoch,
+        trackId,
+      ],
+    );
+  }
+
+  void deleteTrackLyrics(String trackId) {
+    _db.execute('DELETE FROM track_lyrics WHERE track_id = ?;', [trackId]);
+  }
+
+  Set<String> getFavoriteWorkshopThemeIds() {
+    final rows = _db.select('SELECT theme_id FROM workshop_favorites;');
+    return rows.map((r) => r['theme_id'] as String).toSet();
+  }
+
+  bool toggleFavoriteWorkshopTheme(String themeId) {
+    final existing = _db.select(
+      'SELECT 1 FROM workshop_favorites WHERE theme_id = ?;',
+      [themeId],
+    );
+    if (existing.isNotEmpty) {
+      _db.execute('DELETE FROM workshop_favorites WHERE theme_id = ?;', [themeId]);
+      return false;
+    }
+    _db.execute(
+      'INSERT INTO workshop_favorites (theme_id, added_ms) VALUES (?, ?);',
+      [themeId, DateTime.now().millisecondsSinceEpoch],
+    );
+    return true;
+  }
+
+  Set<String> getFollowedCreatorIds() {
+    final rows = _db.select('SELECT author_id FROM followed_creators;');
+    return rows.map((r) => r['author_id'] as String).toSet();
+  }
+
+  bool toggleFollowCreator(String authorId, String displayName) {
+    final existing = _db.select(
+      'SELECT 1 FROM followed_creators WHERE author_id = ?;',
+      [authorId],
+    );
+    if (existing.isNotEmpty) {
+      _db.execute('DELETE FROM followed_creators WHERE author_id = ?;', [authorId]);
+      return false;
+    }
+    _db.execute(
+      'INSERT INTO followed_creators (author_id, display_name, followed_ms) VALUES (?, ?, ?);',
+      [authorId, displayName, DateTime.now().millisecondsSinceEpoch],
+    );
+    return true;
+  }
+
   /// Privacy helper: clears all local listening history.
   void clearListeningHistory() {
     _db.execute('DELETE FROM listening_history;');
@@ -633,6 +770,9 @@ class SoundBloomDatabase {
         'device_audio_profiles',
         'themes',
         'app_settings',
+        'track_lyrics',
+        'workshop_favorites',
+        'followed_creators',
         'encrypted_secrets',
         'watched_folders',
         'tracks',

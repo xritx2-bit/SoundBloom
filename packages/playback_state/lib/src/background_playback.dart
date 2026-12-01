@@ -213,7 +213,7 @@ class BackgroundSessionCoordinator {
   BackgroundPlaybackConfig get config => _config;
   BackgroundWindowState get windowState => _windowState;
 
-  /// True when GPU-heavy Glass blur, Aurora shaders, lyric animations, and FFT visualizers
+  /// True when GPU-heavy Glass blur, visual effect shaders, and lyric animations
   /// should suspend to save battery/CPU while the native audio thread continues unaffected.
   bool get isVisualRenderingSuspended =>
       _config.suspendVisualsWhenHidden && _windowState.isBackgrounded;

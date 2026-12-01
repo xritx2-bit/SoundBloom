@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:app_core/app_core.dart';
@@ -8,6 +9,7 @@ import 'package:audio_studio/audio_studio.dart';
 import 'package:discovery_engine/discovery_engine.dart';
 import 'package:dsp_engine/dsp_engine.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:immersive_engine/immersive_engine.dart';
 import 'package:local_storage/local_storage.dart';
 import 'package:music_library/music_library.dart';
@@ -28,7 +30,7 @@ enum NavDestination {
   playlists('Playlists'),
   downloads('Downloads'),
   history('History'),
-  audioStudio('Audio Studio'),
+  equalizer('Equalizer'),
   themeStudio('Theme Studio'),
   settings('Settings');
 
@@ -47,8 +49,8 @@ enum RightPanelTab {
 
 enum PlaybackRepeatMode { off, queue, track }
 
-/// Coordinates desktop UI shell state across audio playback, DSP, lyrics,
-/// immersive Aurora/visualizers, Theme Studio, discovery, and background playback.
+/// Coordinates desktop UI shell state across audio playback, equalizer DSP,
+/// visual effects, lyrics, Theme Studio/Workshop, discovery, and background playback.
 class SoundBloomShellController extends ChangeNotifier
     with WidgetsBindingObserver {
   SoundBloomShellController({
@@ -92,7 +94,8 @@ class SoundBloomShellController extends ChangeNotifier
     final byId = {for (final t in _tracks) t.id: t};
     _queueManager.restoreSession(byId);
     _devices = _audioEngine.listOutputDevices();
-    _dspConfig = BuiltInEqPresets.all.first.config;
+    _dspConfig = BuiltInEqPresets.consumerPresets.first.config;
+    _restorePersistedAppearance();
 
     try {
       WidgetsBinding.instance.addObserver(this);
@@ -143,8 +146,10 @@ class SoundBloomShellController extends ChangeNotifier
 
   static const String _jamendoClientId =
       String.fromEnvironment('JAMENDO_CLIENT_ID');
+  static const MethodChannel _bgChannel =
+      MethodChannel('soundbloom/background');
   final bool _inMemoryStorage;
-  final LrclibLyricsClient _lyricsLookup = const LrclibLyricsClient();
+  final LrclibLyricsClient _lyricsLookup = LrclibLyricsClient();
 
   late final SoundBloomDatabase _database;
   late final AuthoritativePlaybackClock _clock;
@@ -170,7 +175,8 @@ class SoundBloomShellController extends ChangeNotifier
   RightPanelTab _rightTab = RightPanelTab.nowPlaying;
   bool _isFullscreen = false;
 
-  Brightness _brightness = Brightness.dark;
+  Brightness _brightness = Brightness.light;
+  bool _matchSystemAppearance = false;
   bool _lowPowerMode = false;
   bool _reducedMotion = false;
   bool _highContrast = false;
@@ -192,16 +198,24 @@ class SoundBloomShellController extends ChangeNotifier
     lines: <LyricLine>[],
     precision: LyricSyncPrecision.unsynced,
   );
-  LyricStylePreset _lyricPreset = LyricStylePreset.fluid;
-  VisualizerStyle _visualizerStyle = VisualizerStyle.spectrumBars;
-  FullscreenLayout _fullscreenLayout = FullscreenLayout.artworkAndLyrics;
+  String _currentLyricsRaw = '';
+  bool _currentLyricsIsManual = false;
+  Duration _lyricManualOffset = Duration.zero;
+  bool _lyricsLoading = false;
+  int _lyricsRequestSeq = 0;
+  LyricStylePreset _lyricPreset = LyricStylePreset.wordFlow;
+  NowPlayingLayout _nowPlayingLayout = NowPlayingLayout.immersiveArtwork;
+  MusicReactiveEffect _visualEffect = MusicReactiveEffect.liquidMotion;
+  ArtworkEffect _artworkEffect = ArtworkEffect.artworkDiffusion;
   AudioAnalysisFrame _analysisFrame = AudioAnalysisFrame.unavailable;
 
-  SoundBloomThemeConfig _activeTheme = SoundBloomThemeConfig.defaultDark;
-  final List<SoundBloomThemeConfig> _savedThemes = <SoundBloomThemeConfig>[
-    SoundBloomThemeConfig.defaultDark,
-    SoundBloomThemeConfig.defaultLight,
-  ];
+  SoundBloomThemeConfig _activeTheme = SoundBloomThemeConfig.softLight;
+  SoundBloomThemeConfig? _themeDraft;
+  final List<SoundBloomThemeConfig> _savedThemes = List<SoundBloomThemeConfig>.from(
+    SoundBloomThemeConfig.builtInThemes,
+  );
+  Set<String> _favoriteThemeIds = <String>{};
+  Set<String> _followedCreatorIds = <String>{};
   List<WorkshopThemeListing> _workshopListings = const <WorkshopThemeListing>[];
   bool _workshopBusy = false;
   SoundBloomAuthSession? _workshopAuth;
@@ -286,13 +300,21 @@ class SoundBloomShellController extends ChangeNotifier
   DspChainConfig get dspConfig => _dspConfig;
   List<EqProfile> get customEqProfiles => List.unmodifiable(_customEqProfiles);
   ParsedLyrics get currentLyrics => _currentLyrics;
+  String get currentLyricsRaw => _currentLyricsRaw;
+  bool get currentLyricsIsManual => _currentLyricsIsManual;
+  Duration get lyricManualOffset => _lyricManualOffset;
+  bool get lyricsLoading => _lyricsLoading;
   LyricStylePreset get lyricPreset => _lyricPreset;
-  VisualizerStyle get visualizerStyle => _visualizerStyle;
-  FullscreenLayout get fullscreenLayout => _fullscreenLayout;
+  NowPlayingLayout get nowPlayingLayout => _nowPlayingLayout;
+  MusicReactiveEffect get visualEffect => _visualEffect;
+  ArtworkEffect get artworkEffect => _artworkEffect;
+  bool get matchSystemAppearance => _matchSystemAppearance;
   AudioAnalysisFrame get analysisFrame => _analysisFrame;
-  AuroraSettings get auroraSettings => _activeTheme.toAuroraSettings();
   SoundBloomThemeConfig get activeTheme => _activeTheme;
+  SoundBloomThemeConfig? get themeDraft => _themeDraft;
   List<SoundBloomThemeConfig> get savedThemes => List.unmodifiable(_savedThemes);
+  Set<String> get favoriteThemeIds => Set.unmodifiable(_favoriteThemeIds);
+  Set<String> get followedCreatorIds => Set.unmodifiable(_followedCreatorIds);
   List<DiscoveryMix> get mixes => _discovery.buildLibraryMixes();
   UnifiedSearchResult? get remoteSearchResult => _remoteSearchResult;
   List<WorkshopThemeListing> get workshopListings => _workshopListings;
@@ -364,10 +386,32 @@ class SoundBloomShellController extends ChangeNotifier
   }
 
   void toggleBrightness() {
-    _brightness =
-        _brightness == Brightness.dark ? Brightness.light : Brightness.dark;
-    _activeTheme = _activeTheme.copyWith(brightness: _brightness);
+    _matchSystemAppearance = false;
+    final next = _brightness == Brightness.dark
+        ? SoundBloomThemeConfig.softLight
+        : SoundBloomThemeConfig.midnightMinimal;
+    applyTheme(next);
+  }
+
+  void setMatchSystemAppearance(bool match, {Brightness? systemBrightness}) {
+    _matchSystemAppearance = match;
+    if (match && systemBrightness != null) {
+      syncSystemBrightness(systemBrightness);
+      return;
+    }
+    _persistAppearance();
     notifyListeners();
+  }
+
+  void syncSystemBrightness(Brightness systemBrightness) {
+    if (!_matchSystemAppearance) return;
+    if (systemBrightness == Brightness.dark &&
+        _activeTheme.brightness != Brightness.dark) {
+      applyTheme(SoundBloomThemeConfig.midnightMinimal);
+    } else if (systemBrightness == Brightness.light &&
+        _activeTheme.brightness != Brightness.light) {
+      applyTheme(SoundBloomThemeConfig.softLight);
+    }
   }
 
   void setLowPowerMode(bool value) {
@@ -546,18 +590,85 @@ class SoundBloomShellController extends ChangeNotifier
     notifyListeners();
   }
 
+  void _restorePersistedAppearance() {
+    _favoriteThemeIds = _database.getFavoriteWorkshopThemeIds();
+    _followedCreatorIds = _database.getFollowedCreatorIds();
+    _matchSystemAppearance =
+        _database.getSetting('match_system_appearance') == 'true';
+
+    final customThemesRaw = _database.getSetting('saved_custom_themes');
+    if (customThemesRaw != null && customThemesRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(customThemesRaw) as List<Object?>;
+        for (final entry in decoded) {
+          final parsed = SoundBloomThemeConfig.parseOrDefault(
+            jsonEncode(entry),
+          );
+          _savedThemes.removeWhere((t) => t.id == parsed.id);
+          _savedThemes.add(parsed);
+        }
+      } catch (_) {}
+    }
+
+    final activeThemeRaw = _database.getSetting('active_theme_json');
+    if (activeThemeRaw != null && activeThemeRaw.trim().isNotEmpty) {
+      final restored = SoundBloomThemeConfig.parseOrDefault(activeThemeRaw);
+      _activeTheme = restored;
+      _brightness = restored.brightness;
+      _lyricPreset = restored.lyricPreset;
+      _nowPlayingLayout = restored.nowPlayingLayout;
+      _visualEffect = restored.visualEffect;
+      _artworkEffect = restored.artworkEffect;
+    }
+
+    final draftRaw = _database.getSetting('theme_draft_json');
+    if (draftRaw != null && draftRaw.trim().isNotEmpty) {
+      _themeDraft = SoundBloomThemeConfig.parseOrDefault(draftRaw);
+    }
+  }
+
+  void _persistAppearance() {
+    if (_inMemoryStorage) return;
+    try {
+      _database.setSetting(
+        'match_system_appearance',
+        _matchSystemAppearance ? 'true' : 'false',
+      );
+      _database.setSetting('active_theme_json', _activeTheme.exportSbThemeJson());
+      final customOnly = _savedThemes
+          .where((t) =>
+              !SoundBloomThemeConfig.builtInThemes.any((b) => b.id == t.id))
+          .map((t) => t.toJson())
+          .toList(growable: false);
+      _database.setSetting('saved_custom_themes', jsonEncode(customOnly));
+    } catch (_) {}
+  }
+
   void selectLyricPreset(LyricStylePreset preset) {
     _lyricPreset = preset;
+    _activeTheme = _activeTheme.copyWith(lyricPreset: preset);
+    _persistAppearance();
     notifyListeners();
   }
 
-  void selectVisualizerStyle(VisualizerStyle style) {
-    _visualizerStyle = style;
+  void selectNowPlayingLayout(NowPlayingLayout layout) {
+    _nowPlayingLayout = layout;
+    _activeTheme = _activeTheme.copyWith(nowPlayingLayout: layout);
+    _persistAppearance();
     notifyListeners();
   }
 
-  void selectFullscreenLayout(FullscreenLayout layout) {
-    _fullscreenLayout = layout;
+  void selectVisualEffect(MusicReactiveEffect effect) {
+    _visualEffect = effect;
+    _activeTheme = _activeTheme.copyWith(visualEffect: effect);
+    _persistAppearance();
+    notifyListeners();
+  }
+
+  void selectArtworkEffect(ArtworkEffect effect) {
+    _artworkEffect = effect;
+    _activeTheme = _activeTheme.copyWith(artworkEffect: effect);
+    _persistAppearance();
     notifyListeners();
   }
 
@@ -565,28 +676,44 @@ class SoundBloomShellController extends ChangeNotifier
     _activeTheme = theme;
     _brightness = theme.brightness;
     _lyricPreset = theme.lyricPreset;
-    _visualizerStyle = theme.visualizerStyle;
-    _fullscreenLayout = theme.fullscreenLayout;
+    _nowPlayingLayout = theme.nowPlayingLayout;
+    _visualEffect = theme.visualEffect;
+    _artworkEffect = theme.artworkEffect;
+    _persistAppearance();
+    notifyListeners();
+  }
+
+  void saveThemeDraft(SoundBloomThemeConfig? draft) {
+    _themeDraft = draft;
+    if (!_inMemoryStorage) {
+      _database.setSetting(
+        'theme_draft_json',
+        draft == null ? '' : draft.exportSbThemeJson(),
+      );
+    }
     notifyListeners();
   }
 
   void saveTheme(SoundBloomThemeConfig theme) {
     _savedThemes.removeWhere((t) => t.id == theme.id);
     _savedThemes.add(theme);
+    _persistAppearance();
     notifyListeners();
   }
 
   void deleteTheme(String id) {
+    if (SoundBloomThemeConfig.builtInThemes.any((b) => b.id == id)) return;
     _savedThemes.removeWhere((t) => t.id == id);
+    if (_activeTheme.id == id) {
+      applyTheme(SoundBloomThemeConfig.softLight);
+      return;
+    }
+    _persistAppearance();
     notifyListeners();
   }
 
   void resetDefaultTheme() {
-    applyTheme(
-      _brightness == Brightness.dark
-          ? SoundBloomThemeConfig.defaultDark
-          : SoundBloomThemeConfig.defaultLight,
-    );
+    applyTheme(SoundBloomThemeConfig.softLight);
   }
 
   void updateSearchQuery(String query) {
@@ -607,47 +734,283 @@ class SoundBloomShellController extends ChangeNotifier
     }
   }
 
+  static bool isTrackLocal(Track? track) {
+    if (track == null) return false;
+    return track.providerId == 'local' || track.providerId == 'offline';
+  }
+
+  void _setParsedLyrics(
+    String rawText, {
+    required bool isManual,
+    Duration offset = Duration.zero,
+  }) {
+    _currentLyricsRaw = rawText;
+    _currentLyricsIsManual = isManual;
+    _lyricManualOffset = offset;
+    _currentLyrics = rawText.trim().isEmpty
+        ? const ParsedLyrics(
+            lines: <LyricLine>[],
+            precision: LyricSyncPrecision.unsynced,
+          )
+        : LyricsParser.parseAuto(rawText);
+  }
+
   void _loadSidecarLyricsForCurrentTrack() {
-    final uri = currentTrack?.sourceUri;
-    if (uri == null || uri.isEmpty) {
-      _currentLyrics = const ParsedLyrics(
-        lines: <LyricLine>[],
-        precision: LyricSyncPrecision.unsynced,
+    final seq = ++_lyricsRequestSeq;
+    _lyricsLoading = false;
+    _lyricManualOffset = Duration.zero;
+    _currentLyricsIsManual = false;
+    _currentLyricsRaw = '';
+
+    final track = currentTrack;
+    if (track == null) {
+      _setParsedLyrics('', isManual: false);
+      return;
+    }
+
+    // 1) Stored manual or previously fetched lyrics in SQLite.
+    final stored = _database.getTrackLyrics(track.id);
+    if (stored != null && stored.rawText.trim().isNotEmpty) {
+      _setParsedLyrics(
+        stored.rawText,
+        isManual: stored.isManual,
+        offset: Duration(milliseconds: stored.timingOffsetMs),
       );
       return;
     }
-    final stem = p.withoutExtension(uri);
-    for (final ext in const ['.lrc', '.ttml', '.txt']) {
-      final f = File('$stem$ext');
-      if (f.existsSync()) {
-        _currentLyrics = LyricsParser.parseAuto(f.readAsStringSync());
-        return;
+
+    // 2) Local sidecar .lrc / .ttml / .txt next to file.
+    final uri = track.sourceUri;
+    if (uri != null && uri.isNotEmpty) {
+      final stem = p.withoutExtension(uri);
+      for (final ext in const ['.lrc', '.ttml', '.txt']) {
+        final f = File('$stem$ext');
+        if (f.existsSync()) {
+          try {
+            final content = f.readAsStringSync();
+            if (content.trim().isNotEmpty) {
+              _setParsedLyrics(content, isManual: false);
+              return;
+            }
+          } catch (_) {}
+        }
       }
+
+      // 3) Embedded audio metadata tags & online LRCLIB lookup run asynchronously.
+      _setParsedLyrics('', isManual: false);
+      unawaited(_loadAsyncLyricsForTrack(track, seq));
+      return;
     }
-    _currentLyrics = const ParsedLyrics(
-      lines: <LyricLine>[],
-      precision: LyricSyncPrecision.unsynced,
-    );
-    final track = currentTrack;
-    if (!_inMemoryStorage && track != null && track.providerId != 'radio_browser') {
-      unawaited(_fetchRemoteLyricsForTrack(track));
+
+    _setParsedLyrics('', isManual: false);
+    if (!_inMemoryStorage && track.providerId != 'radio_browser') {
+      unawaited(_fetchRemoteLyricsForTrack(track, seq));
     }
   }
 
-  Future<void> _fetchRemoteLyricsForTrack(Track track) async {
-    final fetched = await _lyricsLookup.fetchLyrics(
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      duration: track.duration,
-    );
-    if (fetched != null &&
-        !_disposed &&
-        currentTrack?.id == track.id &&
-        fetched.lines.isNotEmpty) {
-      _currentLyrics = fetched;
-      notifyListeners();
+  Future<void> _loadAsyncLyricsForTrack(Track track, int seq) async {
+    final uri = track.sourceUri;
+    if (uri != null && isTrackLocal(track) && File(uri).existsSync()) {
+      try {
+        final parsedMeta = await AudioMetadataParser.parseFile(uri);
+        final embedded = parsedMeta?.embeddedLyrics;
+        if (seq != _lyricsRequestSeq ||
+            _disposed ||
+            currentTrack?.id != track.id) {
+          return;
+        }
+        if (embedded != null && embedded.trim().isNotEmpty) {
+          _setParsedLyrics(embedded, isManual: false);
+          notifyListeners();
+          return;
+        }
+      } catch (_) {}
     }
+
+    if (!_inMemoryStorage && track.providerId != 'radio_browser') {
+      await _fetchRemoteLyricsForTrack(track, seq);
+    }
+  }
+
+  Future<void> _fetchRemoteLyricsForTrack(Track track, int seq) async {
+    _lyricsLoading = true;
+    notifyListeners();
+    try {
+      final fetched = await _lyricsLookup.fetchLyrics(
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+        isCancelled: () => _disposed || seq != _lyricsRequestSeq,
+      );
+      if (seq != _lyricsRequestSeq || _disposed || currentTrack?.id != track.id) {
+        return;
+      }
+      if (fetched != null && fetched.lines.isNotEmpty) {
+        _currentLyrics = fetched;
+        _currentLyricsRaw = _reconstructRawLyrics(fetched);
+        _currentLyricsIsManual = false;
+      }
+    } finally {
+      if (seq == _lyricsRequestSeq && !_disposed) {
+        _lyricsLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  static String _reconstructRawLyrics(ParsedLyrics parsed) {
+    final buf = StringBuffer();
+    for (final line in parsed.lines) {
+      final ms = line.startTime.inMilliseconds;
+      final min = (ms ~/ 60000).toString().padLeft(2, '0');
+      final sec = ((ms % 60000) ~/ 1000).toString().padLeft(2, '0');
+      final cs = ((ms % 1000) ~/ 10).toString().padLeft(2, '0');
+      if (line.startTime > Duration.zero ||
+          parsed.precision != LyricSyncPrecision.unsynced) {
+        buf.writeln('[$min:$sec.$cs]${line.text}');
+      } else {
+        buf.writeln(line.text);
+      }
+    }
+    return buf.toString().trimRight();
+  }
+
+  Future<void> retryOnlineLyricsLookup() async {
+    final track = currentTrack;
+    if (track == null || track.providerId == 'radio_browser') return;
+    final seq = ++_lyricsRequestSeq;
+    await _fetchRemoteLyricsForTrack(track, seq);
+  }
+
+  Future<bool> findLyricsOnlineForCurrentTrack() async {
+    final track = currentTrack;
+    if (track == null) return false;
+    final seq = ++_lyricsRequestSeq;
+    await _fetchRemoteLyricsForTrack(track, seq);
+    if (_currentLyrics.lines.isNotEmpty) {
+      _database.saveTrackLyrics(
+        trackId: track.id,
+        rawText: _currentLyricsRaw,
+        timingOffsetMs: _lyricManualOffset.inMilliseconds,
+        isManual: false,
+        sourceLabel: 'LRCLIB',
+      );
+      return true;
+    }
+    return false;
+  }
+
+  void saveManualLyrics(String rawText) {
+    final track = currentTrack;
+    if (track == null) return;
+    final clean = rawText.replaceAll('\u0000', '').trim();
+    if (clean.isEmpty) {
+      removeCurrentTrackLyrics();
+      return;
+    }
+    _database.saveTrackLyrics(
+      trackId: track.id,
+      rawText: clean,
+      timingOffsetMs: _lyricManualOffset.inMilliseconds,
+      isManual: true,
+      sourceLabel: 'manual',
+    );
+    _setParsedLyrics(clean, isManual: true, offset: _lyricManualOffset);
+    notifyListeners();
+  }
+
+  void setLyricTimingOffset(Duration offset) {
+    final clampedMs = offset.inMilliseconds.clamp(-30000, 30000);
+    _lyricManualOffset = Duration(milliseconds: clampedMs);
+    final track = currentTrack;
+    if (track != null) {
+      _database.updateTrackLyricsOffset(track.id, clampedMs);
+    }
+    notifyListeners();
+  }
+
+  void removeCurrentTrackLyrics() {
+    final track = currentTrack;
+    if (track != null) {
+      _database.deleteTrackLyrics(track.id);
+    }
+    _setParsedLyrics('', isManual: false);
+    notifyListeners();
+  }
+
+  Future<String?> pickAndImportLyricsFile() async {
+    try {
+      final path = await _bgChannel.invokeMethod<String>(
+        'pickOpenFile',
+        <String, Object?>{'mode': 'lyrics'},
+      );
+      if (path == null || path.trim().isEmpty) return null;
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 512 * 1024) {
+        _statusMessage = 'Lyrics file exceeds 512 KB limit.';
+        notifyListeners();
+        return null;
+      }
+      final raw = utf8.decode(bytes, allowMalformed: false);
+      if (raw.trim().isNotEmpty) {
+        saveManualLyrics(raw);
+      }
+      return raw;
+    } catch (e) {
+      _statusMessage =
+          'Unable to import lyrics file: ${PrivacySafeLogger.redact(e.toString())}';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<String?> pickAndImportThemeFile() async {
+    try {
+      final path = await _bgChannel.invokeMethod<String>(
+        'pickOpenFile',
+        <String, Object?>{'mode': 'theme'},
+      );
+      if (path == null || path.trim().isEmpty) return null;
+      final file = File(path);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 512 * 1024) {
+        _workshopStatusMessage = 'Theme file exceeds 512 KB limit.';
+        notifyListeners();
+        return null;
+      }
+      return utf8.decode(bytes, allowMalformed: false);
+    } catch (e) {
+      _workshopStatusMessage =
+          'Unable to read theme file: ${PrivacySafeLogger.redact(e.toString())}';
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<void> exportThemeToFile(SoundBloomThemeConfig theme) async {
+    try {
+      final safeName = theme.name
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9_\-]'), '_');
+      final path = await _bgChannel.invokeMethod<String>(
+        'pickSaveFile',
+        <String, Object?>{
+          'suggestedName': '${safeName.isEmpty ? 'theme' : safeName}.sbtheme',
+        },
+      );
+      if (path == null || path.trim().isEmpty) return;
+      final outFile = File(path.endsWith('.sbtheme') ? path : '$path.sbtheme');
+      await outFile.writeAsString(theme.exportSbThemeJson());
+      _workshopStatusMessage = 'Exported "${theme.name}" to ${outFile.path}.';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Export failed: ${PrivacySafeLogger.redact(e.toString())}';
+    }
+    notifyListeners();
   }
 
   Future<void> setMinimizeToTray(bool value) async {
@@ -761,7 +1124,10 @@ class SoundBloomShellController extends ChangeNotifier
     notifyListeners();
   }
 
-  Future<void> refreshWorkshop(String backendUrl) async {
+  Future<void> refreshWorkshop(
+    String backendUrl, {
+    String sort = 'popular',
+  }) async {
     _workshopBackendUrl = backendUrl.trim();
     _workshopBusy = true;
     _workshopStatusMessage = null;
@@ -771,6 +1137,7 @@ class SoundBloomShellController extends ChangeNotifier
         endpointBaseUrl: _workshopBackendUrl,
       );
       _workshopListings = await repo.fetchWorkshopThemes(
+        sort: sort,
         allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
       );
       _workshopStatusMessage =
@@ -782,6 +1149,80 @@ class SoundBloomShellController extends ChangeNotifier
       _workshopBusy = false;
       notifyListeners();
     }
+  }
+
+  void toggleFavoriteWorkshopTheme(String themeId) {
+    _database.toggleFavoriteWorkshopTheme(themeId);
+    _favoriteThemeIds = _database.getFavoriteWorkshopThemeIds();
+    notifyListeners();
+  }
+
+  void toggleFollowCreator(String authorId, String displayName) {
+    _database.toggleFollowCreator(authorId, displayName);
+    _followedCreatorIds = _database.getFollowedCreatorIds();
+    notifyListeners();
+  }
+
+  Future<void> submitWorkshopReview(
+    String backendUrl,
+    String themeId,
+    int rating,
+    String comment,
+  ) async {
+    final auth = _workshopAuth;
+    if (auth == null) {
+      _workshopStatusMessage = 'Sign in before rating a theme.';
+      notifyListeners();
+      return;
+    }
+    _workshopBackendUrl = backendUrl.trim();
+    try {
+      final repo = SoundBloomWorkshopRepository(
+        endpointBaseUrl: _workshopBackendUrl,
+      );
+      await repo.submitReview(
+        themeId: themeId,
+        rating: rating,
+        comment: comment,
+        authToken: auth.accessToken,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      _workshopStatusMessage = 'Submitted $rating-star rating.';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Rating failed: ${PrivacySafeLogger.redact(e.toString())}';
+    }
+    notifyListeners();
+  }
+
+  Future<void> reportWorkshopTheme(
+    String backendUrl,
+    String themeId,
+    String reason,
+  ) async {
+    final auth = _workshopAuth;
+    if (auth == null) {
+      _workshopStatusMessage = 'Sign in before reporting a theme.';
+      notifyListeners();
+      return;
+    }
+    _workshopBackendUrl = backendUrl.trim();
+    try {
+      final repo = SoundBloomWorkshopRepository(
+        endpointBaseUrl: _workshopBackendUrl,
+      );
+      await repo.reportTheme(
+        themeId: themeId,
+        reason: reason,
+        authToken: auth.accessToken,
+        allowLocalTestEndpoint: _isLocalDevUrl(_workshopBackendUrl),
+      );
+      _workshopStatusMessage = 'Report submitted for moderation.';
+    } catch (e) {
+      _workshopStatusMessage =
+          'Report failed: ${PrivacySafeLogger.redact(e.toString())}';
+    }
+    notifyListeners();
   }
 
   Future<void> publishActiveThemeToWorkshop(String backendUrl) async {

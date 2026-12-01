@@ -5,19 +5,37 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('AudioStudioView updates DSP config, imports AutoEQ, and warns when Bit-Perfect active',
+  testWidgets(
+      'Equalizer supports all 12 consumer presets, Custom detection, Reset, and collapsed Advanced controls',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    DspChainConfig current = BuiltInEqPresets.all.first.config;
+    expect(
+      BuiltInEqPresets.consumerPresets.map((p) => p.name),
+      containsAll([
+        'Flat',
+        'Bass Boost',
+        'Deep Bass',
+        'Treble Boost',
+        'Vocal',
+        'Pop',
+        'Rock',
+        'Hip-Hop',
+        'Electronic',
+        'Classical',
+        'Jazz',
+      ]),
+    );
+
+    DspChainConfig current = BuiltInEqPresets.consumerPresets.first.config;
     var bitPerfect = true;
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: SoundBloomTheme.build(brightness: Brightness.dark),
+        theme: SoundBloomTheme.build(brightness: Brightness.light),
         home: Scaffold(
           body: StatefulBuilder(
             builder: (context, setState) {
@@ -35,13 +53,24 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Equalizer'), findsOneWidget);
-    expect(find.text('Enable DSP'), findsOneWidget);
+    expect(find.byType(FrequencyResponseChart), findsOneWidget);
+    expect(find.text('Use Equalizer'), findsOneWidget);
 
-    await tester.tap(find.text('Enable DSP'));
+    await tester.tap(find.text('Use Equalizer'));
     await tester.pumpAndSettle();
     expect(bitPerfect, isFalse);
 
-    // Expand advanced equalizer controls (chart, preamp, AutoEQ import)
+    // Drag a band slider -> auto switches preset to Custom & maintains safe preamp
+    await tester.drag(find.byType(Slider).first, const Offset(0, -40));
+    await tester.pumpAndSettle();
+    expect(find.text('Custom'), findsOneWidget);
+
+    // Reset equalizer returns to flat 0 dB
+    await tester.tap(find.text('Reset equalizer'));
+    await tester.pumpAndSettle();
+    expect(current.bands.every((b) => b.gainDb == 0.0), isTrue);
+
+    // Expand advanced equalizer controls to access AutoEQ import
     await tester.scrollUntilVisible(
       find.text('Advanced equalizer'),
       200,
@@ -49,9 +78,7 @@ void main() {
     );
     await tester.tap(find.text('Advanced equalizer'));
     await tester.pumpAndSettle();
-    expect(find.byType(FrequencyResponseChart), findsOneWidget);
 
-    // Import AutoEQ text
     await tester.scrollUntilVisible(
       find.text('Import AutoEQ'),
       200,

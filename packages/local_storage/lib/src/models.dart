@@ -71,3 +71,21 @@ class ListeningHistoryEntry {
   final int playedAtMs;
   final int durationPlayedMs;
 }
+
+class StoredTrackLyrics {
+  const StoredTrackLyrics({
+    required this.trackId,
+    required this.rawText,
+    this.timingOffsetMs = 0,
+    this.isManual = true,
+    this.sourceLabel = 'manual',
+    this.updatedAtMs = 0,
+  });
+
+  final String trackId;
+  final String rawText;
+  final int timingOffsetMs;
+  final bool isManual;
+  final String sourceLabel;
+  final int updatedAtMs;
+}

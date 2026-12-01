@@ -12,11 +12,13 @@ class ParsedAudioMetadata {
     required this.track,
     this.embeddedArtworkBytes,
     this.embeddedArtworkMime,
+    this.embeddedLyrics,
   });
 
   final Track track;
   final Uint8List? embeddedArtworkBytes;
   final String? embeddedArtworkMime;
+  final String? embeddedLyrics;
 }
 
 /// Pure-Dart binary metadata and audio stream parser for local music files.
@@ -90,6 +92,7 @@ abstract final class AudioMetadataParser {
       ),
       embeddedArtworkBytes: bag.artworkBytes,
       embeddedArtworkMime: bag.artworkMime,
+      embeddedLyrics: bag.embeddedLyrics,
     );
   }
 
@@ -539,6 +542,9 @@ abstract final class AudioMetadataParser {
           case 'TDRC' || 'TYER':
             _applyTag(bag, 'DATE', text);
         }
+      } else if (frameId == 'USLT' && size > 5) {
+        final lyricText = _decodeId3Uslt(tag.sublist(pos, pos + size));
+        _applyTag(bag, 'LYRICS', lyricText);
       }
       pos += size;
     }
@@ -570,6 +576,8 @@ abstract final class AudioMetadataParser {
               _applyTag(bag, 'ALBUMARTIST', text);
             case '\xa9gen':
               _applyTag(bag, 'GENRE', text);
+            case '\xa9lyr':
+              _applyTag(bag, 'LYRICS', text);
           }
         }
         inner += dSize;
@@ -591,6 +599,8 @@ abstract final class AudioMetadataParser {
         bag.albumArtist = val;
       case 'GENRE':
         bag.genre = val;
+      case 'LYRICS' || 'UNSYNCEDLYRICS':
+        if (val.length <= 262144) bag.embeddedLyrics = val;
       case 'TRACKNUMBER' || 'TRACK':
         bag.trackNumber = int.tryParse(val.split('/').first.trim());
       case 'DISCNUMBER' || 'DISC':
@@ -599,6 +609,35 @@ abstract final class AudioMetadataParser {
         final match = RegExp(r'\d{4}').firstMatch(val);
         if (match != null) bag.year = int.tryParse(match.group(0)!);
     }
+  }
+
+  static String _decodeId3Uslt(Uint8List payload) {
+    if (payload.length <= 5) return '';
+    final enc = payload[0];
+    // Bytes 1..3 are ISO-639-2 language code; skip null-terminated content descriptor
+    int bodyStart = 4;
+    if (enc == 1 || enc == 2) {
+      while (bodyStart + 1 < payload.length) {
+        if (payload[bodyStart] == 0 && payload[bodyStart + 1] == 0) {
+          bodyStart += 2;
+          break;
+        }
+        bodyStart += 2;
+      }
+    } else {
+      while (bodyStart < payload.length) {
+        if (payload[bodyStart] == 0) {
+          bodyStart += 1;
+          break;
+        }
+        bodyStart += 1;
+      }
+    }
+    if (bodyStart >= payload.length) return '';
+    final full = Uint8List(1 + (payload.length - bodyStart));
+    full[0] = enc;
+    full.setRange(1, full.length, payload, bodyStart);
+    return _decodeId3Text(full);
   }
 
   static String _decodeId3Text(Uint8List payload) {
@@ -672,4 +711,5 @@ class _TagBag {
   int? year;
   Uint8List? artworkBytes;
   String? artworkMime;
+  String? embeddedLyrics;
 }

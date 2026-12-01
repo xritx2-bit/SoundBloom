@@ -38,19 +38,54 @@ Uint8List _buildMinimalZip({
 }
 
 void main() {
-  test('SoundBloomThemeConfig exports and validates .sbtheme JSON safely', () {
-    const original = SoundBloomThemeConfig(
-      id: 'aurora-glass',
-      name: 'Aurora Glass',
-      glassBlurSigma: 32,
-      glassTintOpacity: 0.14,
-      lyricPreset: LyricStylePreset.kinetic,
+  test('SoundBloomThemeConfig exports v2 .sbtheme and migrates legacy v1 Aurora presets safely', () {
+    expect(SoundBloomThemeConfig.softLight.preset, BuiltInThemePreset.softLight);
+    expect(SoundBloomThemeConfig.softLight.visualEffect, MusicReactiveEffect.liquidMotion);
+    expect(SoundBloomThemeConfig.softLight.artworkEffect, ArtworkEffect.artworkDiffusion);
+    expect(SoundBloomThemeConfig.softLight.lyricPreset, LyricStylePreset.wordFlow);
+    expect(SoundBloomThemeConfig.softLight.nowPlayingLayout, NowPlayingLayout.immersiveArtwork);
+
+    const v2 = SoundBloomThemeConfig(
+      id: 'soft-sage',
+      name: 'Soft Sage Studio',
+      preset: BuiltInThemePreset.liquidGlass,
+      brightness: Brightness.dark,
+      glassBlurSigma: 28,
+      glassTintOpacity: 0.16,
+      lyricPreset: LyricStylePreset.inkFill,
+      visualEffect: MusicReactiveEffect.pulseRing,
+      artworkEffect: ArtworkEffect.cinematicDepth,
     );
-    final raw = original.exportSbThemeJson();
+    final raw = v2.exportSbThemeJson();
+    expect(raw.contains('aurora'), isFalse);
     final parsed = SoundBloomThemeConfig.parseSbThemeJson(raw);
-    expect(parsed.name, 'Aurora Glass');
-    expect(parsed.glassBlurSigma, 32);
-    expect(parsed.lyricPreset, LyricStylePreset.kinetic);
+    expect(parsed.schemaVersion, 2);
+    expect(parsed.name, 'Soft Sage Studio');
+    expect(parsed.glassBlurSigma, 28);
+    expect(parsed.lyricPreset, LyricStylePreset.inkFill);
+    expect(parsed.visualEffect, MusicReactiveEffect.pulseRing);
+    expect(parsed.artworkEffect, ArtworkEffect.cinematicDepth);
+
+    // Legacy v1 JSON with Aurora properties & old presets migrates cleanly without crashing
+    final migrated = SoundBloomThemeConfig.parseSbThemeJson('''
+    {
+      "schemaVersion": 1,
+      "id": "legacy-v1",
+      "name": "Legacy Theme",
+      "brightness": "dark",
+      "lyricPreset": "kinetic",
+      "visualizerStyle": "fluidWaves",
+      "auroraEnabled": true,
+      "auroraBrightness": 0.9
+    }
+    ''');
+    expect(migrated.schemaVersion, 2);
+    expect(migrated.lyricPreset, LyricStylePreset.wordFlow);
+    expect(migrated.visualEffect, MusicReactiveEffect.liquidMotion);
+    expect(migrated.exportSbThemeJson().contains('auroraEnabled'), isFalse);
+
+    // Invalid local payload falls back safely
+    expect(SoundBloomThemeConfig.parseOrDefault('{corrupt').id, SoundBloomThemeConfig.softLight.id);
 
     expect(
       () => SoundBloomThemeConfig.parseSbThemeJson('{"schemaVersion": 99, "name": "Bad"}'),
@@ -152,35 +187,51 @@ void main() {
     );
   });
 
-  testWidgets('ThemeStudioView exports and imports .sbtheme JSON live', (tester) async {
+  testWidgets('ThemeStudioView previews drafts, supports Undo/Redo, and exports .sbtheme JSON',
+      (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    var current = SoundBloomThemeConfig.defaultDark;
+    var current = SoundBloomThemeConfig.softLight;
     await tester.pumpWidget(
       MaterialApp(
-        theme: SoundBloomTheme.build(brightness: Brightness.dark),
+        theme: SoundBloomTheme.build(brightness: Brightness.light),
         home: Scaffold(
           body: StatefulBuilder(
             builder: (context, setState) {
               return ThemeStudioView(
                 activeTheme: current,
-                savedThemes: [current],
+                savedThemes: SoundBloomThemeConfig.builtInThemes,
                 onApplyTheme: (t) => setState(() => current = t),
                 onSaveTheme: (_) {},
                 onDeleteTheme: (_) {},
                 onResetDefaults: () =>
-                    setState(() => current = SoundBloomThemeConfig.defaultDark),
+                    setState(() => current = SoundBloomThemeConfig.softLight),
               );
             },
           ),
         ),
       ),
     );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Sample Preview'), findsOneWidget);
+
+    // Switch preview base theme -> does NOT overwrite activeTheme until Apply
+    await tester.tap(find.text('AMOLED').first);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(current.preset, BuiltInThemePreset.softLight);
+
+    await tester.tap(find.byTooltip('Undo'));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.ensureVisible(find.text('Export .sbtheme JSON'));
+    await tester.pump(const Duration(milliseconds: 100));
     await tester.tap(find.text('Export .sbtheme JSON'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Exported active .sbtheme JSON'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.textContaining('"schemaVersion": 2'), findsOneWidget);
   });
 }

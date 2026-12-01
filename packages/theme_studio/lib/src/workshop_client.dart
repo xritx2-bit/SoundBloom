@@ -13,6 +13,8 @@ class WorkshopThemeListing {
     required this.author,
     required this.themeJson,
     this.authorId = '',
+    this.description = '',
+    this.category = 'Custom',
     this.version = '1.0.0',
     this.downloads = 0,
     this.ratingAvg = 0.0,
@@ -25,6 +27,8 @@ class WorkshopThemeListing {
   final String author;
   final String themeJson;
   final String authorId;
+  final String description;
+  final String category;
   final String version;
   final int downloads;
   final double ratingAvg;
@@ -109,15 +113,22 @@ class SoundBloomWorkshopRepository {
   /// Downloads and strictly validates community `.sbtheme` listings from a Workshop backend.
   Future<List<WorkshopThemeListing>> fetchWorkshopThemes({
     String search = '',
+    String sort = 'recent',
+    String authorId = '',
     bool allowLocalTestEndpoint = false,
   }) async {
     final base = endpointBaseUrl;
     if (base == null || base.isEmpty) return const <WorkshopThemeListing>[];
     final cleanBase = base.trim().replaceAll(RegExp(r'/$'), '');
-    final q = search.trim().isEmpty
+    final qp = <String, String>{
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+      if (sort.trim().isNotEmpty) 'sort': sort.trim(),
+      if (authorId.trim().isNotEmpty) 'author_id': authorId.trim(),
+    };
+    final queryStr = qp.isEmpty
         ? ''
-        : '?search=${Uri.encodeQueryComponent(search.trim())}';
-    final url = '$cleanBase/api/v1/workshop/themes$q';
+        : '?${qp.entries.map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
+    final url = '$cleanBase/api/v1/workshop/themes$queryStr';
 
     final res = await SoundBloomHttpHelper.fetchTextBounded(
       url,
@@ -132,8 +143,7 @@ class SoundBloomWorkshopRepository {
       final rawThemeJson = item['themeJson'] as String?;
       if (rawThemeJson == null) continue;
       try {
-        // Validate every remote listing before returning to UI
-        SoundBloomThemeConfig.parseSbThemeJson(rawThemeJson);
+        final parsed = SoundBloomThemeConfig.parseSbThemeJson(rawThemeJson);
         validated.add(
           WorkshopThemeListing(
             id: WorkshopPackageValidator.sanitizeWorkshopMetadataText('${item['id']}', maxLength: 64),
@@ -145,6 +155,14 @@ class SoundBloomWorkshopRepository {
             authorId: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
               '${item['authorId'] ?? ''}',
               maxLength: 64,
+            ),
+            description: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
+              '${item['description'] ?? parsed.description}',
+              maxLength: 240,
+            ),
+            category: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
+              parsed.category,
+              maxLength: 32,
             ),
             version: WorkshopPackageValidator.sanitizeWorkshopMetadataText(
               '${item['version'] ?? '1.0.0'}',
@@ -161,6 +179,28 @@ class SoundBloomWorkshopRepository {
       }
     }
     return List.unmodifiable(validated);
+  }
+
+  Future<void> deleteRemoteTheme({
+    required String themeId,
+    required String authToken,
+    bool allowLocalTestEndpoint = false,
+  }) async {
+    final base = endpointBaseUrl;
+    if (base == null || base.isEmpty) return;
+    final safeId = themeId.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '');
+    final cleanBase = base.trim().replaceAll(RegExp(r'/$'), '');
+    final res = await SoundBloomHttpHelper.fetchTextBounded(
+      '$cleanBase/api/v1/workshop/themes/$safeId',
+      method: 'DELETE',
+      allowLocalSelfHosted: allowLocalTestEndpoint,
+      headers: <String, String>{
+        HttpHeaders.authorizationHeader: 'Bearer $authToken',
+      },
+    );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw HttpException('Theme delete failed (${res.statusCode})');
+    }
   }
 
   Future<void> submitReview({

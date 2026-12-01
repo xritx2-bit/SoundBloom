@@ -537,18 +537,60 @@ _ALLOWED_THEME_KEYS = {
     "id",
     "name",
     "author",
+    "description",
+    "category",
+    "preset",
     "brightness",
+    "backgroundHex",
+    "secondaryBackgroundHex",
+    "surfaceHex",
+    "primaryTextHex",
+    "secondaryTextHex",
+    "accentHex",
+    "secondaryAccentHex",
+    "iceBlueHex",
+    "violetHex",
+    "fontFamily",
+    "fontSizeScale",
+    "compactDensity",
     "glassBlurSigma",
     "glassTintOpacity",
     "panelRadius",
-    "iceBlueHex",
-    "violetHex",
-    "useArtworkColors",
-    "lyricPreset",
-    "lyricFontScale",
-    "lyricAlignment",
+    "artworkShape",
+    "nowPlayingLayout",
+    "visualEffect",
     "visualizerStyle",
     "fullscreenLayout",
+    "effectIntensity",
+    "effectSpeed",
+    "effectSensitivity",
+    "effectOpacity",
+    "effectColorHex",
+    "useArtworkColors",
+    "ringThickness",
+    "ringRadiusFactor",
+    "waveformThickness",
+    "waveformMirrored",
+    "waveformFilled",
+    "silkRibbonCount",
+    "rippleMaxCount",
+    "rippleThickness",
+    "artworkEffect",
+    "artworkAnimationIntensity",
+    "artworkAnimationSpeed",
+    "artworkDiffusionBlur",
+    "artworkFloatingDistance",
+    "lyricPreset",
+    "lyricFontScale",
+    "lyricLineSpacing",
+    "lyricAlignment",
+    "lyricHighlightHex",
+    "lyricSoftFocusBlur",
+    "lyricAnimationIntensity",
+    "poetrySerif",
+}
+
+_LEGACY_V1_MIGRATED_KEYS = {
     "auroraEnabled",
     "auroraBrightness",
     "auroraSpeedSeconds",
@@ -571,10 +613,12 @@ def _validate_sbtheme_json(theme_json: str) -> tuple[str, str]:
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="Invalid .sbtheme JSON") from exc
 
-    if not isinstance(parsed, dict) or parsed.get("schemaVersion") != 1:
+    version = parsed.get("schemaVersion") if isinstance(parsed, dict) else None
+    if not isinstance(parsed, dict) or version not in (1, 2):
         raise HTTPException(status_code=400, detail="Unsupported .sbtheme schemaVersion")
 
-    unknown = set(parsed.keys()) - _ALLOWED_THEME_KEYS
+    allowed = _ALLOWED_THEME_KEYS | (_LEGACY_V1_MIGRATED_KEYS if version == 1 else set())
+    unknown = set(parsed.keys()) - allowed
     if unknown:
         raise HTTPException(
             status_code=400,
@@ -582,12 +626,16 @@ def _validate_sbtheme_json(theme_json: str) -> tuple[str, str]:
         )
     for k, v in parsed.items():
         if isinstance(v, str):
-            _sanitize_text(v, 160)
+            _sanitize_text(v, 240)
         elif not isinstance(v, (int, float, bool)):
             raise HTTPException(status_code=400, detail=f"Invalid field type for {k}")
 
-    digest = _sha256_hex(theme_json)
-    return theme_json, digest
+    # Strip removed legacy Aurora properties during ingestion so stored themes remain migrated
+    for legacy_key in _LEGACY_V1_MIGRATED_KEYS:
+        parsed.pop(legacy_key, None)
+    clean_json = json.dumps(parsed, separators=(",", ":"))
+    digest = _sha256_hex(clean_json)
+    return clean_json, digest
 
 
 # ---------------------------------------------------------------------------
@@ -1016,6 +1064,7 @@ def list_workshop_themes(
     offset: int = 0,
     search: str = "",
     author_id: str = "",
+    sort: str = "recent",
 ) -> list[dict[str, Any]]:
     safe_limit = max(1, min(limit, 50))
     safe_offset = max(0, min(offset, 5000))
@@ -1032,13 +1081,18 @@ def list_workshop_themes(
     if author_id.strip():
         clauses.append("author_id = ?")
         params.append(author_id.strip())
+    order_sql = switch_sort = {
+        "popular": "downloads DESC, rating_avg DESC, published_at DESC",
+        "featured": "rating_avg DESC, downloads DESC, published_at DESC",
+    }.get(sort.strip().lower(), "published_at DESC")
+    _ = switch_sort
     where_sql = " AND ".join(clauses)
     params.extend([safe_limit, safe_offset])
     with db_session() as conn:
         rows = conn.execute(
             f"SELECT id, author_id, author_name, name, description, version, theme_json, package_sha256, downloads, rating_avg, rating_count, published_at "
             f"FROM workshop_themes WHERE {where_sql} "
-            "ORDER BY published_at DESC LIMIT ? OFFSET ?",
+            f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
             tuple(params),
         ).fetchall()
     return [

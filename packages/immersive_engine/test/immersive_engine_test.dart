@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:design_system/design_system.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:immersive_engine/immersive_engine.dart';
@@ -50,13 +51,24 @@ void main() {
     expect(frame.rms, greaterThan(0.4));
   });
 
-  testWidgets('SynchronizedLyricsView renders all 5 presets cleanly', (tester) async {
+  test('Legacy lyric preset and effect serialization migrate safely', () {
+    expect(LyricStylePreset.fromSerialized('kinetic'), LyricStylePreset.wordFlow);
+    expect(LyricStylePreset.fromSerialized('cinematic'), LyricStylePreset.cinematicFocus);
+    expect(LyricStylePreset.fromSerialized('fluid'), LyricStylePreset.wordFlow);
+    expect(LyricStylePreset.fromSerialized('experimental'), LyricStylePreset.inkFill);
+    expect(LyricStylePreset.fromSerialized('monochrome'), LyricStylePreset.softFocus);
+    expect(MusicReactiveEffect.fromSerialized('auroraOnly'), MusicReactiveEffect.off);
+    expect(MusicReactiveEffect.fromSerialized('fluidWaves'), MusicReactiveEffect.liquidMotion);
+  });
+
+  testWidgets('SynchronizedLyricsView renders all 6 new lyric presets cleanly',
+      (tester) async {
     final lyrics = LyricsParser.parseAuto('[00:01.00]<00:01.00>Pure <00:01.50>Sound');
     for (final preset in LyricStylePreset.values) {
       await tester.pumpWidget(
         MaterialApp(
+          theme: SoundBloomTheme.build(brightness: Brightness.light),
           home: Scaffold(
-            backgroundColor: Colors.black,
             body: SynchronizedLyricsView(
               lyrics: lyrics,
               position: const Duration(milliseconds: 1200),
@@ -66,6 +78,54 @@ void main() {
         ),
       );
       expect(find.textContaining('Pure'), findsWidgets);
+    }
+  });
+
+  testWidgets('All 5 music-reactive effects and 3 artwork effects render safely',
+      (tester) async {
+    final analyzer = AudioAnalyzer(fftSize: 256);
+    final stereo = Float32List(256 * 2);
+    for (int i = 0; i < 256; i++) {
+      final s = 0.7 * math.sin(2.0 * math.pi * 120.0 * i / 48000.0);
+      stereo[i * 2] = s;
+      stereo[i * 2 + 1] = s;
+    }
+    final frame = analyzer.analyzeStereoTap(stereo);
+
+    for (final effect in MusicReactiveEffect.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SoundBloomTheme.build(brightness: Brightness.light),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 240,
+              child: SoundBloomVisualEffectCanvas(
+                config: VisualEffectConfig(effect: effect),
+                analysis: frame,
+                isPlaying: true,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    for (final artFx in ArtworkEffect.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SoundBloomTheme.build(brightness: Brightness.light),
+          home: Scaffold(
+            body: Center(
+              child: SoundBloomArtworkPresenter(
+                config: ArtworkEffectConfig(effect: artFx),
+                isPlaying: true,
+                child: const SoundBloomBrandMark(size: 80),
+              ),
+            ),
+          ),
+        ),
+      );
     }
   });
 }

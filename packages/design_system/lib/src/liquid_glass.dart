@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import 'motion_tokens.dart';
 import 'theme_tokens.dart';
 
-/// Reusable Liquid Glass surface with specular rim, subtle lift on hover,
-/// and an opaque low-power fallback mode.
+/// Theme-adaptive SoundBloom surface container.
+///
+/// Renders frosted blur exclusively under [BuiltInThemePreset.liquidGlass] when
+/// [lowPowerOpaqueMode] is false; under Soft Light, Midnight Minimal, and AMOLED,
+/// renders a crisp, minimal theme surface with restrained shadow and zero blur waste.
 class LiquidGlassSurface extends StatefulWidget {
   const LiquidGlassSurface({
     super.key,
@@ -18,6 +21,7 @@ class LiquidGlassSurface extends StatefulWidget {
     this.enableHoverLift = false,
     this.onTap,
     this.semanticLabel,
+    this.backgroundColorOverride,
   });
 
   final Widget child;
@@ -28,6 +32,7 @@ class LiquidGlassSurface extends StatefulWidget {
   final bool enableHoverLift;
   final VoidCallback? onTap;
   final String? semanticLabel;
+  final Color? backgroundColorOverride;
 
   @override
   State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
@@ -40,57 +45,66 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final tokens = theme.extension<SoundBloomGlassTokens>() ??
-        (isDark
-            ? SoundBloomGlassTokens.dark()
-            : SoundBloomGlassTokens.light());
+        (theme.brightness == Brightness.dark
+            ? SoundBloomGlassTokens.midnightMinimal()
+            : SoundBloomGlassTokens.softLight());
 
     final radius = widget.cornerRadius ?? tokens.panelRadius;
-    final tintOpacity = widget.tintOpacity ?? tokens.panelTintOpacity;
-    final blurSigma = widget.blurSigma ?? tokens.blurSigma;
+    final useGlass = tokens.isGlassSurface && !tokens.lowPowerOpaqueMode;
+    final effectiveOpacity = widget.tintOpacity ?? tokens.panelTintOpacity;
+    final blurSigma = useGlass ? (widget.blurSigma ?? tokens.blurSigma) : 0.0;
     final duration = tokens.reducedMotion
         ? SoundBloomMotion.reducedMotion
         : SoundBloomMotion.hover;
 
-    final effectiveOpacity = _hovered
-        ? (tintOpacity + (isDark ? 0.04 : 0.08)).clamp(0.0, 0.95)
-        : tintOpacity;
+    final isDark = tokens.mainBackground.computeLuminance() <= 0.5;
+    final baseColor = widget.backgroundColorOverride ??
+        (useGlass
+            ? tokens.glassTintColor.withValues(
+                alpha: (_hovered
+                        ? effectiveOpacity + (isDark ? 0.04 : 0.08)
+                        : effectiveOpacity)
+                    .clamp(0.06, 0.96),
+              )
+            : tokens.surfaceColor);
 
     final borderColor = _focused
-        ? tokens.iceBlueAccent
-        : (_hovered
-            ? tokens.borderColor.withValues(alpha: isDark ? 0.32 : 0.95)
+        ? tokens.accentColor
+        : (_hovered && tokens.preset != BuiltInThemePreset.amoled
+            ? tokens.accentColor.withValues(alpha: 0.35)
             : tokens.borderColor);
 
-    final decoration = BoxDecoration(
-      borderRadius: BorderRadius.circular(radius),
-      color: tokens.lowPowerOpaqueMode
-          ? (isDark ? const Color(0xFF111A2B) : const Color(0xFFF5F8FD))
-          : tokens.glassTintColor.withValues(alpha: effectiveOpacity),
-      border: Border.all(
-        color: borderColor,
-        width: _focused ? 1.5 : 1.0,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.08),
-          blurRadius: _hovered ? 26 : 18,
-          offset: Offset(0, _hovered ? 10 : 6),
-        ),
-      ],
-    );
+    final shadows = tokens.shadowAlpha <= 0.005 || tokens.preset == BuiltInThemePreset.amoled
+        ? const <BoxShadow>[]
+        : <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(
+                alpha: _hovered ? (tokens.shadowAlpha + 0.04).clamp(0.0, 0.45) : tokens.shadowAlpha,
+              ),
+              blurRadius: _hovered ? 24 : 16,
+              offset: Offset(0, _hovered ? 8 : 4),
+            ),
+          ];
 
     Widget content = Container(
       padding: widget.padding,
-      decoration: decoration,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        color: baseColor,
+        border: Border.all(
+          color: borderColor,
+          width: _focused ? 1.5 : 1.0,
+        ),
+        boxShadow: shadows,
+      ),
       child: Material(
         type: MaterialType.transparency,
         child: widget.child,
       ),
     );
 
-    if (!tokens.lowPowerOpaqueMode && blurSigma > 0.5) {
+    if (useGlass && blurSigma > 0.5) {
       content = ClipRRect(
         borderRadius: BorderRadius.circular(radius),
         child: BackdropFilter(
@@ -101,7 +115,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface> {
     }
 
     final liftY = (widget.enableHoverLift && _hovered && !tokens.reducedMotion)
-        ? -4.0
+        ? -3.0
         : 0.0;
 
     Widget interactive = AnimatedContainer(

@@ -33,7 +33,7 @@ ICONS: dict[str, str] = {
     "headphones": '<path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="13" width="4" height="7" rx="2"/><rect x="17" y="13" width="4" height="7" rx="2"/>',
     "iem": '<path d="M6 12a4 4 0 1 1 4 4H8a2 2 0 0 1-2-2v-2z"/><path d="M18 12a4 4 0 1 0-4 4h2a2 2 0 0 0 2-2v-2z"/><path d="M8 16v3a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-3"/>',
     "palette": '<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1"/><circle cx="13" cy="8.5" r="1"/><circle cx="16" cy="11.5" r="1"/><path d="M12 21a2.5 2.5 0 0 1 0-5h1.5a2 2 0 0 0 2-2"/>',
-    "aurora": '<path d="M3 16c3-6 6-6 9 0s6 6 9 0"/><path d="M3 10c3-4 6-4 9 0s6 4 9 0"/>',
+    "effects": '<circle cx="12" cy="12" r="8"/><path d="M5 13c2.5-3 5-3 7.5 0s5 3 7.5 0"/><circle cx="12" cy="12" r="2.5"/>',
     "signal_path": '<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3"/><path d="M14 12h3"/>',
     "more": '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
 }

@@ -3,11 +3,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('LiquidGlassSurface renders child and supports opaque fallback',
+  testWidgets('All 4 built-in themes and Liquid Glass blur/opaque fallback work',
       (tester) async {
+    final softLight = SoundBloomGlassTokens.softLight();
+    expect(softLight.mainBackground, const Color(0xFFF7F6F2));
+    expect(softLight.isGlassSurface, isFalse);
+
+    final midnight = SoundBloomGlassTokens.midnightMinimal();
+    expect(midnight.mainBackground, const Color(0xFF121212));
+
+    final amoled = SoundBloomGlassTokens.amoled();
+    expect(amoled.mainBackground, const Color(0xFF000000));
+    expect(amoled.shadowAlpha, 0.0);
+
     await tester.pumpWidget(
       MaterialApp(
-        theme: SoundBloomTheme.build(brightness: Brightness.dark),
+        theme: SoundBloomTheme.build(
+          brightness: Brightness.dark,
+          tokens: SoundBloomGlassTokens.liquidGlass(),
+        ),
         home: const Scaffold(
           body: LiquidGlassSurface(
             child: Text('Glass Panel'),
@@ -22,7 +36,7 @@ void main() {
       MaterialApp(
         theme: SoundBloomTheme.build(
           brightness: Brightness.dark,
-          tokens: SoundBloomGlassTokens.dark(lowPowerOpaqueMode: true),
+          tokens: SoundBloomGlassTokens.liquidGlass(lowPowerOpaqueMode: true),
         ),
         home: const Scaffold(
           body: LiquidGlassSurface(

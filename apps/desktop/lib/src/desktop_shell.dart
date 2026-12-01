@@ -298,7 +298,7 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
       padding: const EdgeInsets.all(24),
       child: switch (dest) {
         NavDestination.settings => _SettingsView(controller: controller),
-        NavDestination.audioStudio => AudioStudioView(
+        NavDestination.equalizer => AudioStudioView(
             config: controller.dspConfig,
             bitPerfectActive: controller.bitPerfectRequested,
             onDisableBitPerfect: () => controller.setOutputMode(
@@ -313,6 +313,8 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
         NavDestination.themeStudio => ThemeStudioView(
             activeTheme: controller.activeTheme,
             savedThemes: controller.savedThemes,
+            initialDraft: controller.themeDraft,
+            onSaveDraft: controller.saveThemeDraft,
             onApplyTheme: controller.applyTheme,
             onSaveTheme: controller.saveTheme,
             onDeleteTheme: controller.deleteTheme,
@@ -322,12 +324,20 @@ class _MainContentSurfaceState extends State<_MainContentSurface> {
             workshopAuthEmail: controller.workshopAuthEmail,
             workshopBackendUrl: controller.workshopBackendUrl,
             workshopStatusMessage: controller.workshopStatusMessage,
+            favoriteThemeIds: controller.favoriteThemeIds,
+            followedCreatorIds: controller.followedCreatorIds,
+            onToggleFavoriteTheme: controller.toggleFavoriteWorkshopTheme,
+            onToggleFollowCreator: controller.toggleFollowCreator,
             onRefreshWorkshop: controller.refreshWorkshop,
             onPublishToWorkshop: controller.publishActiveThemeToWorkshop,
             onDownloadWorkshopTheme: controller.downloadWorkshopTheme,
+            onSubmitReview: controller.submitWorkshopReview,
+            onReportTheme: controller.reportWorkshopTheme,
             onWorkshopLogin: controller.workshopLogin,
             onWorkshopRegister: controller.workshopRegister,
             onWorkshopLogout: controller.workshopLogout,
+            onImportThemeFile: controller.pickAndImportThemeFile,
+            onExportThemeFile: controller.exportThemeToFile,
           ),
         NavDestination.home => _HomeView(controller: controller),
         NavDestination.discover => _DiscoverView(controller: controller),
@@ -513,25 +523,111 @@ class _SettingsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final tokens = theme.extension<SoundBloomGlassTokens>()!;
     return ListView(
       key: const Key('settings_list_view'),
       children: [
         Text('Settings', style: theme.textTheme.headlineMedium),
         const SizedBox(height: 16),
-        Text('Audio Output (WASAPI)', style: theme.textTheme.titleLarge),
+        Text('Appearance', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
-        ListTile(
-          title: const Text('Native Engine Status'),
-          subtitle: Text(
-            controller.isNativeAudioLoaded
-                ? 'soundbloom_audio.dll loaded'
-                : 'Not compiled yet (Visual Studio 2022 Build Tools required)',
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final presetTheme in SoundBloomThemeConfig.builtInThemes)
+              ChoiceChip(
+                label: Text(presetTheme.name),
+                selected: controller.activeTheme.preset == presetTheme.preset &&
+                    !controller.matchSystemAppearance,
+                onSelected: (_) {
+                  controller.setMatchSystemAppearance(false);
+                  controller.applyTheme(presetTheme);
+                },
+              ),
+          ],
+        ),
+        SwitchListTile(
+          title: const Text('Match System Theme (Light / Dark)'),
+          subtitle: const Text(
+            'Automatically switches between Soft Light and Midnight Minimal with Windows theme',
           ),
-          trailing: TextButton(
-            onPressed: controller.refreshOutputDevices,
-            child: const Text('Refresh Devices'),
+          value: controller.matchSystemAppearance,
+          onChanged: (val) => controller.setMatchSystemAppearance(
+            val,
+            systemBrightness:
+                WidgetsBinding.instance.platformDispatcher.platformBrightness,
           ),
         ),
+        ListTile(
+          title: const Text('Customize Look & Feel'),
+          subtitle: Text(
+            'Active theme: ${controller.activeTheme.name} • Open Theme Studio to customize colors, effects, and lyrics',
+          ),
+          trailing: FilledButton.tonal(
+            onPressed: () =>
+                controller.selectDestination(NavDestination.themeStudio),
+            child: const Text('Theme Studio'),
+          ),
+        ),
+        const Divider(height: 28),
+        Text('Visual Effects & Lyrics', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        ListTile(
+          title: const Text('Now Playing Layout'),
+          trailing: DropdownButton<NowPlayingLayout>(
+            value: controller.nowPlayingLayout,
+            items: [
+              for (final layout in NowPlayingLayout.values)
+                DropdownMenuItem(value: layout, child: Text(layout.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) controller.selectNowPlayingLayout(v);
+            },
+          ),
+        ),
+        ListTile(
+          title: const Text('Music-Reactive Effect'),
+          trailing: DropdownButton<MusicReactiveEffect>(
+            value: controller.visualEffect,
+            items: [
+              for (final eff in MusicReactiveEffect.values)
+                DropdownMenuItem(value: eff, child: Text(eff.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) controller.selectVisualEffect(v);
+            },
+          ),
+        ),
+        ListTile(
+          title: const Text('Album Artwork Effect'),
+          trailing: DropdownButton<ArtworkEffect>(
+            value: controller.artworkEffect,
+            items: [
+              for (final artEff in ArtworkEffect.values)
+                DropdownMenuItem(value: artEff, child: Text(artEff.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) controller.selectArtworkEffect(v);
+            },
+          ),
+        ),
+        ListTile(
+          title: const Text('Lyrics Animation Style'),
+          trailing: DropdownButton<LyricStylePreset>(
+            value: controller.lyricPreset,
+            items: [
+              for (final lp in LyricStylePreset.values)
+                DropdownMenuItem(value: lp, child: Text(lp.label)),
+            ],
+            onChanged: (v) {
+              if (v != null) controller.selectLyricPreset(v);
+            },
+          ),
+        ),
+        const Divider(height: 28),
+        Text('Audio Output', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
         if (controller.outputDevices.isNotEmpty)
           DropdownButtonFormField<String?>(
             value: controller.selectedDeviceId,
@@ -552,54 +648,69 @@ class _SettingsView extends StatelessWidget {
             ],
             onChanged: controller.selectOutputDevice,
           ),
-        SwitchListTile(
-          title: const Text('WASAPI Exclusive Mode'),
-          subtitle: const Text(
-            'Requests exclusive hardware control; other apps may be muted on the selected DAC. Falls back to Shared Mode if unsupported.',
+        ListTile(
+          title: const Text('Audio Devices'),
+          subtitle: Text(
+            controller.isNativeAudioLoaded
+                ? 'High-resolution WASAPI audio engine active'
+                : 'Standard audio output mode',
           ),
-          value: controller.exclusiveRequested,
-          onChanged: (val) => controller.setOutputMode(
-            exclusive: val,
-            bitPerfect: controller.bitPerfectRequested && val,
+          trailing: TextButton(
+            onPressed: controller.refreshOutputDevices,
+            child: const Text('Refresh Devices'),
           ),
         ),
-        SwitchListTile(
-          title: const Text('Bit-Perfect Playback Mode'),
-          subtitle: const Text(
-            'Bypasses EQ, digital volume, and resampling when lossless + WASAPI Exclusive are confirmed.',
+        ExpansionTile(
+          title: const Text('Advanced audio output'),
+          subtitle: Text(
+            'Optional exclusive hardware & bit-perfect playback settings',
+            style: theme.textTheme.bodySmall?.copyWith(color: tokens.secondaryText),
           ),
-          value: controller.bitPerfectRequested,
-          onChanged: (val) => controller.setOutputMode(
-            exclusive: val ? true : controller.exclusiveRequested,
-            bitPerfect: val,
-          ),
+          children: [
+            SwitchListTile(
+              title: const Text('WASAPI Exclusive Mode'),
+              subtitle: const Text(
+                'Requests exclusive hardware control; other apps may be muted on the selected device.',
+              ),
+              value: controller.exclusiveRequested,
+              onChanged: (val) => controller.setOutputMode(
+                exclusive: val,
+                bitPerfect: controller.bitPerfectRequested && val,
+              ),
+            ),
+            SwitchListTile(
+              title: const Text('Bit-Perfect Playback Mode'),
+              subtitle: const Text(
+                'Bypasses equalizer, digital volume, and resampling when supported by the output device.',
+              ),
+              value: controller.bitPerfectRequested,
+              onChanged: (val) => controller.setOutputMode(
+                exclusive: val ? true : controller.exclusiveRequested,
+                bitPerfect: val,
+              ),
+            ),
+          ],
         ),
         const Divider(height: 28),
-        Text('Appearance & Accessibility', style: theme.textTheme.titleLarge),
-        SwitchListTile(
-          title: const Text('Dark Mode'),
-          subtitle: const Text('Switch between Dark Midnight and Pure Frost Light'),
-          value: controller.brightness == Brightness.dark,
-          onChanged: (_) => controller.toggleBrightness(),
-        ),
+        Text('Accessibility & Performance', style: theme.textTheme.titleLarge),
         SwitchListTile(
           title: const Text('Low-Power Opaque Fallback'),
           subtitle: const Text(
-            'Disables blur shaders and renders solid high-contrast surfaces',
+            'Reduces visual blur shaders for maximum battery efficiency',
           ),
           value: controller.lowPowerMode,
           onChanged: controller.setLowPowerMode,
         ),
         SwitchListTile(
           title: const Text('Reduced Motion'),
-          subtitle: const Text('Minimizes interface transitions and hover motion'),
+          subtitle: const Text('Minimizes interface transitions and animated motion'),
           value: controller.reducedMotion,
           onChanged: controller.setReducedMotion,
         ),
         SwitchListTile(
           title: const Text('High Contrast Mode'),
           subtitle: const Text(
-            'Forces opaque high-contrast surfaces and disables glass translucency',
+            'Increases surface contrast and disables translucent glass overlays',
           ),
           value: controller.highContrast,
           onChanged: controller.setHighContrast,
@@ -634,7 +745,7 @@ class _SettingsView extends StatelessWidget {
         SwitchListTile(
           title: const Text('Minimize to System Tray'),
           subtitle: const Text(
-            'Hides window to the notification area while native WASAPI playback continues uninterrupted',
+            'Hides window to the notification area while music continues playing uninterrupted',
           ),
           value: controller.backgroundConfig.minimizeToTray,
           onChanged: controller.setMinimizeToTray,
@@ -642,33 +753,33 @@ class _SettingsView extends StatelessWidget {
         SwitchListTile(
           title: const Text('Close Button Minimizes to Tray'),
           subtitle: const Text(
-            'Clicking close hides SoundBloom to the tray instead of exiting the audio engine',
+            'Clicking close hides SoundBloom to the tray instead of stopping music',
           ),
           value: controller.backgroundConfig.closeToTray,
           onChanged: controller.setCloseToTray,
         ),
         SwitchListTile(
-          title: const Text('Suspend Glass, Aurora & Visualizers in Background'),
+          title: const Text('Suspend Visual Effects in Background'),
           subtitle: const Text(
-            'Suspends GPU shaders and animations when minimized or screen-off while preserving playback clock and bit-perfect DSP',
+            'Pauses background visual effects and shaders when minimized while playback continues cleanly',
           ),
           value: controller.backgroundConfig.suspendVisualsWhenHidden,
           onChanged: controller.setSuspendVisualsWhenHidden,
         ),
         SwitchListTile(
-          title: const Text('Pause When Headphones / USB DAC Disconnects'),
+          title: const Text('Pause When Headphones Disconnect'),
           subtitle: const Text(
-            'Controls portable audio interruption behavior (Windows & Phase 14 Android Media3)',
+            'Automatically pauses playback when wired headphones or audio output disconnect',
           ),
           value: controller.backgroundConfig.pauseOnHeadphonesDisconnected,
           onChanged: controller.setPauseOnHeadphonesDisconnected,
         ),
         ListTile(
-          title: const Text('Background Visual State'),
+          title: const Text('Window & Tray Controls'),
           subtitle: Text(
             controller.isVisualRenderingSuspended
-                ? 'Visual shaders suspended (Audio & Clock active)'
-                : 'Foreground rendering active • Windows SMTC enabled',
+                ? 'Background visuals paused (audio playback active)'
+                : 'Foreground rendering active • System media controls enabled',
           ),
           trailing: Wrap(
             spacing: 8,
@@ -722,27 +833,154 @@ class _FullscreenShellView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cfg = controller.activeTheme;
+    final track = controller.currentTrack;
     return ImmersiveFullscreenView(
-      track: controller.currentTrack,
+      track: track,
       position: controller.position,
+      duration: controller.duration,
       isPlaying: controller.isPlaying,
       lyrics: controller.currentLyrics,
-      auroraSettings: controller.auroraSettings,
+      layout: controller.nowPlayingLayout,
       lyricPreset: controller.lyricPreset,
-      visualizerStyle: controller.visualizerStyle,
-      layout: controller.fullscreenLayout,
+      visualEffectConfig: cfg.toVisualEffectConfig(),
+      artworkEffectConfig: cfg.toArtworkEffectConfig(),
       analysis: controller.analysisFrame,
+      isLiked: track?.isLiked ?? false,
+      shuffleEnabled: controller.shuffle,
+      repeatLabel: controller.repeat.name,
+      lyricFontScale: cfg.lyricFontScale,
+      lyricLineSpacing: cfg.lyricLineSpacing,
+      lyricAlignment: cfg.lyricAlignment,
+      lyricHighlightHex: cfg.lyricHighlightHex,
+      lyricSoftFocusBlur: cfg.lyricSoftFocusBlur,
+      lyricManualOffset: controller.lyricManualOffset,
+      lyricsLoading: controller.lyricsLoading,
       onTogglePlayPause: controller.togglePlayPause,
       onNext: controller.nextTrack,
       onPrevious: controller.previousTrack,
       onExitFullscreen: controller.exitFullscreen,
       onSelectPreset: controller.selectLyricPreset,
-      onSelectLayout: controller.selectFullscreenLayout,
-      onSelectVisualizer: controller.selectVisualizerStyle,
+      onSelectLayout: controller.selectNowPlayingLayout,
+      onSelectEffect: controller.selectVisualEffect,
+      onSeek: controller.seek,
+      onToggleLike: track == null ? null : () => controller.toggleLike(track),
+      onToggleShuffle: controller.toggleShuffle,
+      onCycleRepeat: controller.cycleRepeat,
+      onOpenQueue: () {
+        controller.exitFullscreen();
+        controller.selectRightTab(RightPanelTab.queue);
+      },
+      onAddLocalLyrics: () => _showFullscreenLyricsEditor(context, controller),
+      onFindOnlineLyrics: controller.findLyricsOnlineForCurrentTrack,
+      onRetryOnlineLyrics: controller.retryOnlineLyricsLookup,
+      onEditLocalLyrics: () => _showFullscreenLyricsEditor(context, controller),
+      onReplaceLocalLyrics: controller.pickAndImportLyricsFile,
+      onRemoveLocalLyrics: controller.removeCurrentTrackLyrics,
+      onAdjustLyricsTiming: () => _showFullscreenTimingDialog(context, controller),
       reducedMotion: controller.reducedMotion,
+      lowPowerMode: controller.effectiveLowPowerMode,
       suspendVisuals: controller.isVisualRenderingSuspended,
     );
   }
+}
+
+Future<void> _showFullscreenLyricsEditor(
+  BuildContext context,
+  SoundBloomShellController controller,
+) async {
+  final textCtrl = TextEditingController(text: controller.currentLyricsRaw);
+  try {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Track Lyrics'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextButton.icon(
+                onPressed: () async {
+                  final imported = await controller.pickAndImportLyricsFile();
+                  if (imported != null && imported.isNotEmpty) {
+                    textCtrl.text = imported;
+                  }
+                },
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Import .lrc or .txt file'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: textCtrl,
+                maxLines: 12,
+                decoration: const InputDecoration(
+                  hintText:
+                      '[00:12.40] Paste synchronized LRC or plain lyrics...',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(textCtrl.text),
+            child: const Text('Save Lyrics'),
+          ),
+        ],
+      ),
+    );
+    if (result != null) {
+      controller.saveManualLyrics(result);
+    }
+  } finally {
+    textCtrl.dispose();
+  }
+}
+
+Future<void> _showFullscreenTimingDialog(
+  BuildContext context,
+  SoundBloomShellController controller,
+) async {
+  var offsetMs = controller.lyricManualOffset.inMilliseconds.toDouble();
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('Adjust Lyrics Timing'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Offset: ${(offsetMs / 1000).toStringAsFixed(2)}s'),
+            Slider(
+              value: offsetMs.clamp(-10000, 10000),
+              min: -10000,
+              max: 10000,
+              divisions: 200,
+              onChanged: (v) {
+                setState(() => offsetMs = v);
+                controller.setLyricTimingOffset(
+                  Duration(milliseconds: v.round()),
+                );
+              },
+            ),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _DiscoverView extends StatelessWidget {
@@ -1256,7 +1494,7 @@ class _HomeView extends StatelessWidget {
                 ),
                 OutlinedButton(
                   onPressed: controller.toggleFullscreen,
-                  child: const Text('Immersive Mode'),
+                  child: const Text('Now Playing'),
                 ),
               ],
             ),

@@ -8,7 +8,6 @@ abstract final class SoundBloomMotion {
   static const Duration glassExpand = Duration(milliseconds: 400);
   static const Duration artworkCrossfade = Duration(milliseconds: 600);
   static const Duration immersiveTransition = Duration(milliseconds: 700);
-  static const Duration auroraCycleDefault = Duration(seconds: 10);
   static const Duration reducedMotion = Duration(milliseconds: 100);
 
   static const Curve smoothOut = Curves.easeOutCubic;

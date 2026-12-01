@@ -8,7 +8,24 @@ void main() {
     addTearDown(db.close);
 
     expect(db.schemaVersion, SoundBloomDatabase.currentSchemaVersion);
-    expect(db.schemaVersion, 2);
+    expect(db.schemaVersion, 3);
+
+    // Manual track lyrics, timing offset, favorites & creator follows persist cleanly
+    db.saveTrackLyrics(
+      trackId: 't1',
+      rawText: '[00:01.00]Pure tone line',
+      timingOffsetMs: 250,
+    );
+    expect(db.getTrackLyrics('t1')?.rawText, '[00:01.00]Pure tone line');
+    expect(db.getTrackLyrics('t1')?.timingOffsetMs, 250);
+    db.updateTrackLyricsOffset('t1', -150);
+    expect(db.getTrackLyrics('t1')?.timingOffsetMs, -150);
+    db.deleteTrackLyrics('t1');
+    expect(db.getTrackLyrics('t1'), isNull);
+    expect(db.toggleFavoriteWorkshopTheme('soft-sage'), isTrue);
+    expect(db.getFavoriteWorkshopThemeIds(), contains('soft-sage'));
+    expect(db.toggleFollowCreator('creator-1', 'Aria'), isTrue);
+    expect(db.getFollowedCreatorIds(), contains('creator-1'));
 
     const track = Track(
       id: 't1',

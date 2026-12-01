@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:app_core/app_core.dart';
@@ -10,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:immersive_engine/immersive_engine.dart';
 import 'package:local_storage/local_storage.dart';
+import 'package:music_library/music_library.dart';
 import 'package:music_providers/music_providers.dart';
 import 'package:platform_adapters/platform_adapters.dart';
 import 'package:playback_clock/playback_clock.dart';
@@ -36,12 +38,14 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       MethodChannel('app.soundbloom.mobile/audio');
 
   int _tabIndex = 0;
-  SoundBloomThemeConfig _activeTheme = SoundBloomThemeConfig.defaultDark;
-  final List<SoundBloomThemeConfig> _savedThemes = [
-    SoundBloomThemeConfig.defaultDark,
-    SoundBloomThemeConfig.defaultLight,
-  ];
-  DspChainConfig _dspConfig = BuiltInEqPresets.all.first.config;
+  SoundBloomThemeConfig _activeTheme = SoundBloomThemeConfig.softLight;
+  SoundBloomThemeConfig? _themeDraft;
+  final List<SoundBloomThemeConfig> _savedThemes =
+      List<SoundBloomThemeConfig>.from(SoundBloomThemeConfig.builtInThemes);
+  Set<String> _favoriteThemeIds = <String>{};
+  Set<String> _followedCreatorIds = <String>{};
+  bool _matchSystemAppearance = false;
+  DspChainConfig _dspConfig = BuiltInEqPresets.consumerPresets.first.config;
   final List<EqProfile> _customProfiles = [];
 
   late SoundBloomDatabase _db;
@@ -65,13 +69,18 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   String? _statusMessage;
   String? _documentsDir;
 
-  LyricStylePreset _lyricPreset = LyricStylePreset.fluid;
-  VisualizerStyle _visualizerStyle = VisualizerStyle.spectrumBars;
-  FullscreenLayout _layout = FullscreenLayout.artworkAndLyrics;
+  LyricStylePreset _lyricPreset = LyricStylePreset.wordFlow;
+  NowPlayingLayout _layout = NowPlayingLayout.immersiveArtwork;
+  MusicReactiveEffect _visualEffect = MusicReactiveEffect.liquidMotion;
+  ArtworkEffect _artworkEffect = ArtworkEffect.artworkDiffusion;
   ParsedLyrics _currentLyrics = const ParsedLyrics(
     lines: <LyricLine>[],
     precision: LyricSyncPrecision.unsynced,
   );
+  String _currentLyricsRaw = '';
+  Duration _lyricManualOffset = Duration.zero;
+  bool _lyricsLoading = false;
+  int _lyricsRequestSeq = 0;
 
   // Online Workshop + Auth state
   List<WorkshopThemeListing> _workshopListings = const <WorkshopThemeListing>[];
@@ -114,7 +123,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
 
   static const String _jamendoClientId =
       String.fromEnvironment('JAMENDO_CLIENT_ID');
-  final LrclibLyricsClient _lyricsLookup = const LrclibLyricsClient();
+  final LrclibLyricsClient _lyricsLookup = LrclibLyricsClient();
 
   void _rebuildDiscovery([String password = '']) {
     final providers = <MusicCatalogProvider>[
@@ -161,6 +170,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
           ),
         );
         _rebuildDiscovery();
+        _restorePersistedAppearance();
         final loaded = _db.getAllTracks();
         final byId = {for (final t in loaded) t.id: t};
         _queue.restoreSession(byId);
@@ -428,10 +438,145 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     }
   }
 
+  @override
+  void didChangePlatformBrightness() {
+    if (!mounted) return;
+    _syncSystemBrightness(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
+    );
+  }
+
+  void _syncSystemBrightness(Brightness b) {
+    if (!_matchSystemAppearance) return;
+    final next = b == Brightness.dark
+        ? SoundBloomThemeConfig.midnightMinimal
+        : SoundBloomThemeConfig.softLight;
+    if (_activeTheme.brightness != next.brightness) {
+      _applyTheme(next);
+    }
+  }
+
+  void _restorePersistedAppearance() {
+    _favoriteThemeIds = _db.getFavoriteWorkshopThemeIds();
+    _followedCreatorIds = _db.getFollowedCreatorIds();
+    _matchSystemAppearance = _db.getSetting('match_system_appearance') == 'true';
+
+    final customRaw = _db.getSetting('saved_custom_themes');
+    if (customRaw != null && customRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(customRaw) as List<Object?>;
+        for (final entry in decoded) {
+          final parsed = SoundBloomThemeConfig.parseOrDefault(jsonEncode(entry));
+          _savedThemes.removeWhere((t) => t.id == parsed.id);
+          _savedThemes.add(parsed);
+        }
+      } catch (_) {}
+    }
+
+    final activeRaw = _db.getSetting('active_theme_json');
+    if (activeRaw != null && activeRaw.trim().isNotEmpty) {
+      final restored = SoundBloomThemeConfig.parseOrDefault(activeRaw);
+      _activeTheme = restored;
+      _lyricPreset = restored.lyricPreset;
+      _layout = restored.nowPlayingLayout;
+      _visualEffect = restored.visualEffect;
+      _artworkEffect = restored.artworkEffect;
+    }
+
+    final draftRaw = _db.getSetting('theme_draft_json');
+    if (draftRaw != null && draftRaw.trim().isNotEmpty) {
+      _themeDraft = SoundBloomThemeConfig.parseOrDefault(draftRaw);
+    }
+  }
+
+  void _persistAppearance() {
+    if (widget.inMemoryStorage) return;
+    try {
+      _db.setSetting(
+        'match_system_appearance',
+        _matchSystemAppearance ? 'true' : 'false',
+      );
+      _db.setSetting('active_theme_json', _activeTheme.exportSbThemeJson());
+      final customOnly = _savedThemes
+          .where((t) =>
+              !SoundBloomThemeConfig.builtInThemes.any((b) => b.id == t.id))
+          .map((t) => t.toJson())
+          .toList(growable: false);
+      _db.setSetting('saved_custom_themes', jsonEncode(customOnly));
+    } catch (_) {}
+  }
+
+  void _applyTheme(SoundBloomThemeConfig theme) {
+    setState(() {
+      _activeTheme = theme;
+      _lyricPreset = theme.lyricPreset;
+      _layout = theme.nowPlayingLayout;
+      _visualEffect = theme.visualEffect;
+      _artworkEffect = theme.artworkEffect;
+    });
+    _persistAppearance();
+  }
+
+  static bool _isLocalTrack(Track? track) {
+    if (track == null) return false;
+    return track.providerId == 'local' || track.providerId == 'offline';
+  }
+
+  void _setParsedLyrics(
+    String rawText, {
+    Duration offset = Duration.zero,
+  }) {
+    _currentLyricsRaw = rawText;
+    _lyricManualOffset = offset;
+    _currentLyrics = rawText.trim().isEmpty
+        ? const ParsedLyrics(
+            lines: <LyricLine>[],
+            precision: LyricSyncPrecision.unsynced,
+          )
+        : LyricsParser.parseAuto(rawText);
+  }
+
+  static String _reconstructRawLyrics(ParsedLyrics parsed) {
+    final buf = StringBuffer();
+    for (final line in parsed.lines) {
+      final ms = line.startTime.inMilliseconds;
+      final min = (ms ~/ 60000).toString().padLeft(2, '0');
+      final sec = ((ms % 60000) ~/ 1000).toString().padLeft(2, '0');
+      final cs = ((ms % 1000) ~/ 10).toString().padLeft(2, '0');
+      if (line.startTime > Duration.zero ||
+          parsed.precision != LyricSyncPrecision.unsynced) {
+        buf.writeln('[$min:$sec.$cs]${line.text}');
+      } else {
+        buf.writeln(line.text);
+      }
+    }
+    return buf.toString().trimRight();
+  }
+
   void _loadSidecarLyricsForCurrentTrack() {
+    final seq = ++_lyricsRequestSeq;
+    _lyricsLoading = false;
+    _lyricManualOffset = Duration.zero;
+    _currentLyricsRaw = '';
+
     final track = _queue.currentTrack;
-    final candidatePath = (track != null ? _trackFilePaths[track.id] : null) ??
-        track?.sourceUri;
+    if (track == null) {
+      _setParsedLyrics('');
+      return;
+    }
+
+    // 1) Stored SQLite manual/cached lyrics
+    final stored = _db.getTrackLyrics(track.id);
+    if (stored != null && stored.rawText.trim().isNotEmpty) {
+      _setParsedLyrics(
+        stored.rawText,
+        offset: Duration(milliseconds: stored.timingOffsetMs),
+      );
+      return;
+    }
+
+    // 2) Local sidecar .lrc / .ttml / .txt file
+    final candidatePath = _trackFilePaths[track.id] ?? track.sourceUri;
     if (candidatePath != null &&
         !candidatePath.startsWith('content://') &&
         !candidatePath.startsWith('http')) {
@@ -440,35 +585,222 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       for (final ext in const ['.lrc', '.ttml', '.txt']) {
         final f = File('$stem$ext');
         if (f.existsSync()) {
-          _currentLyrics = LyricsParser.parseAuto(f.readAsStringSync());
-          return;
+          try {
+            final content = f.readAsStringSync();
+            if (content.trim().isNotEmpty) {
+              _setParsedLyrics(content);
+              return;
+            }
+          } catch (_) {}
         }
       }
     }
-    _currentLyrics = const ParsedLyrics(
-      lines: <LyricLine>[],
-      precision: LyricSyncPrecision.unsynced,
-    );
-    if (!widget.inMemoryStorage &&
-        track != null &&
-        track.providerId != 'radio_browser') {
-      unawaited(_fetchRemoteLyricsForTrack(track));
+
+    _setParsedLyrics('');
+    if (!widget.inMemoryStorage) {
+      unawaited(_loadAsyncLyricsForTrack(track, seq, candidatePath));
     }
   }
 
-  Future<void> _fetchRemoteLyricsForTrack(Track track) async {
-    final fetched = await _lyricsLookup.fetchLyrics(
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      duration: track.duration,
-    );
-    if (fetched != null &&
-        mounted &&
-        _queue.currentTrack?.id == track.id &&
-        fetched.lines.isNotEmpty) {
-      setState(() => _currentLyrics = fetched);
+  Future<void> _loadAsyncLyricsForTrack(
+    Track track,
+    int seq,
+    String? candidatePath,
+  ) async {
+    // 3) Embedded audio metadata tags if a direct local path is readable
+    if (candidatePath != null &&
+        _isLocalTrack(track) &&
+        !candidatePath.startsWith('content://') &&
+        File(candidatePath).existsSync()) {
+      try {
+        final meta = await AudioMetadataParser.parseFile(candidatePath);
+        final embedded = meta?.embeddedLyrics;
+        if (seq != _lyricsRequestSeq || !mounted || _queue.currentTrack?.id != track.id) {
+          return;
+        }
+        if (embedded != null && embedded.trim().isNotEmpty) {
+          setState(() => _setParsedLyrics(embedded));
+          return;
+        }
+      } catch (_) {}
     }
+
+    if (track.providerId != 'radio_browser') {
+      await _fetchRemoteLyricsForTrack(track, seq);
+    }
+  }
+
+  Future<void> _fetchRemoteLyricsForTrack(Track track, int seq) async {
+    if (mounted) setState(() => _lyricsLoading = true);
+    try {
+      final fetched = await _lyricsLookup.fetchLyrics(
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+        isCancelled: () => !mounted || seq != _lyricsRequestSeq,
+      );
+      if (seq != _lyricsRequestSeq || !mounted || _queue.currentTrack?.id != track.id) {
+        return;
+      }
+      if (fetched != null && fetched.lines.isNotEmpty) {
+        setState(() {
+          _currentLyrics = fetched;
+          _currentLyricsRaw = _reconstructRawLyrics(fetched);
+        });
+      }
+    } finally {
+      if (seq == _lyricsRequestSeq && mounted) {
+        setState(() => _lyricsLoading = false);
+      }
+    }
+  }
+
+  Future<void> _retryOnlineLyrics() async {
+    final track = _queue.currentTrack;
+    if (track == null || track.providerId == 'radio_browser') return;
+    final seq = ++_lyricsRequestSeq;
+    await _fetchRemoteLyricsForTrack(track, seq);
+  }
+
+  Future<void> _findLyricsOnline() async {
+    final track = _queue.currentTrack;
+    if (track == null) return;
+    final seq = ++_lyricsRequestSeq;
+    await _fetchRemoteLyricsForTrack(track, seq);
+    if (_currentLyrics.lines.isNotEmpty) {
+      _db.saveTrackLyrics(
+        trackId: track.id,
+        rawText: _currentLyricsRaw,
+        timingOffsetMs: _lyricManualOffset.inMilliseconds,
+        isManual: false,
+        sourceLabel: 'LRCLIB',
+      );
+    }
+  }
+
+  void _saveManualLyrics(String rawText) {
+    final track = _queue.currentTrack;
+    if (track == null) return;
+    final clean = rawText.replaceAll('\u0000', '').trim();
+    if (clean.isEmpty) {
+      _removeCurrentLyrics();
+      return;
+    }
+    _db.saveTrackLyrics(
+      trackId: track.id,
+      rawText: clean,
+      timingOffsetMs: _lyricManualOffset.inMilliseconds,
+      isManual: true,
+      sourceLabel: 'manual',
+    );
+    setState(() => _setParsedLyrics(clean, offset: _lyricManualOffset));
+  }
+
+  void _removeCurrentLyrics() {
+    final track = _queue.currentTrack;
+    if (track != null) _db.deleteTrackLyrics(track.id);
+    setState(() => _setParsedLyrics(''));
+  }
+
+  Future<String?> _pickFileContent() async {
+    if (!Platform.isAndroid || widget.inMemoryStorage) return null;
+    try {
+      return await _audioChannel.invokeMethod<String>('pickOpenFile');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _showMobileLyricsDialog(BuildContext context) async {
+    final ctrl = TextEditingController(text: _currentLyricsRaw);
+    try {
+      final result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Track Lyrics'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextButton.icon(
+                  onPressed: () async {
+                    final imported = await _pickFileContent();
+                    if (imported != null && imported.trim().isNotEmpty) {
+                      ctrl.text = imported;
+                    }
+                  },
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('Import .lrc or .txt file'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: ctrl,
+                  maxLines: 8,
+                  decoration: const InputDecoration(
+                    hintText: '[00:12.40] Paste LRC or plain lyrics...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      );
+      if (result != null) _saveManualLyrics(result);
+    } finally {
+      ctrl.dispose();
+    }
+  }
+
+  Future<void> _showMobileTimingDialog(BuildContext context) async {
+    var offsetMs = _lyricManualOffset.inMilliseconds.toDouble();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Adjust Lyrics Timing'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Offset: ${(offsetMs / 1000).toStringAsFixed(2)}s'),
+              Slider(
+                value: offsetMs.clamp(-10000, 10000),
+                min: -10000,
+                max: 10000,
+                divisions: 200,
+                onChanged: (v) {
+                  setDlgState(() => offsetMs = v);
+                  final dur = Duration(milliseconds: v.round());
+                  setState(() => _lyricManualOffset = dur);
+                  final track = _queue.currentTrack;
+                  if (track != null) {
+                    _db.updateTrackLyricsOffset(track.id, dur.inMilliseconds);
+                  }
+                },
+              ),
+            ],
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _searchGlobal(String query) async {
@@ -544,15 +876,67 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       if (!_savedThemes.any((s) => s.id == res.config.id)) {
         _savedThemes.add(res.config);
       }
-      _activeTheme = res.config;
-      _lyricPreset = res.config.lyricPreset;
-      _visualizerStyle = res.config.visualizerStyle;
+      _applyTheme(res.config);
       _workshopStatusMessage = 'Downloaded & applied "${res.config.name}".';
     } catch (e) {
       _workshopStatusMessage =
           'Download failed: ${PrivacySafeLogger.redact(e.toString())}';
     } finally {
       if (mounted) setState(() => _workshopBusy = false);
+    }
+  }
+
+  Future<void> _submitReview(
+    String backendUrl,
+    String themeId,
+    int rating,
+    String comment,
+  ) async {
+    final auth = _workshopAuth;
+    if (auth == null) return;
+    try {
+      final repo = SoundBloomWorkshopRepository(endpointBaseUrl: backendUrl.trim());
+      await repo.submitReview(
+        themeId: themeId,
+        rating: rating,
+        comment: comment,
+        authToken: auth.accessToken,
+        allowLocalTestEndpoint: _isLocalDevUrl(backendUrl),
+      );
+      if (mounted) {
+        setState(() => _workshopStatusMessage = 'Submitted $rating-star rating.');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _workshopStatusMessage =
+            'Rating failed: ${PrivacySafeLogger.redact(e.toString())}');
+      }
+    }
+  }
+
+  Future<void> _reportTheme(
+    String backendUrl,
+    String themeId,
+    String reason,
+  ) async {
+    final auth = _workshopAuth;
+    if (auth == null) return;
+    try {
+      final repo = SoundBloomWorkshopRepository(endpointBaseUrl: backendUrl.trim());
+      await repo.reportTheme(
+        themeId: themeId,
+        reason: reason,
+        authToken: auth.accessToken,
+        allowLocalTestEndpoint: _isLocalDevUrl(backendUrl),
+      );
+      if (mounted) {
+        setState(() => _workshopStatusMessage = 'Report submitted.');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _workshopStatusMessage =
+            'Report failed: ${PrivacySafeLogger.redact(e.toString())}');
+      }
     }
   }
 
@@ -614,12 +998,32 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     }
   }
 
-  Future<void> _exportSbThemeFile() async {
+  Future<void> _exportSbThemeFile([SoundBloomThemeConfig? themeToExport]) async {
+    final target = themeToExport ?? _activeTheme;
+    final safeName = target.name
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_\-]'), '_');
+    final fileName = '${safeName.isEmpty ? 'theme' : safeName}.sbtheme';
+
+    if (Platform.isAndroid && !widget.inMemoryStorage) {
+      try {
+        final saved = await _audioChannel.invokeMethod<bool>(
+          'pickSaveFile',
+          <String, Object?>{
+            'suggestedName': fileName,
+            'content': target.exportSbThemeJson(),
+          },
+        );
+        if (saved == true && mounted) {
+          setState(() => _statusMessage = 'Exported "$fileName".');
+          return;
+        }
+      } catch (_) {}
+    }
+
     final dir = _documentsDir ?? Directory.systemTemp.path;
-    final safeName =
-        _activeTheme.name.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
-    final file = File('$dir${Platform.pathSeparator}$safeName.sbtheme');
-    await SoundBloomWorkshopRepository().exportSbThemeFile(_activeTheme, file.path);
+    final file = File('$dir${Platform.pathSeparator}$fileName');
+    await SoundBloomWorkshopRepository().exportSbThemeFile(target, file.path);
     if (mounted) {
       setState(() => _statusMessage = 'Exported theme to ${file.path}');
     }
@@ -628,9 +1032,10 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   @override
   Widget build(BuildContext context) {
     final suspendVisuals = _suspendVisualsInBg && _appHidden;
-    final tokens = _activeTheme.toGlassTokens().copyWith(
-          lowPowerOpaqueMode: _lowPowerMode || suspendVisuals,
-        );
+    final tokens = _activeTheme.toGlassTokens(
+      lowPowerOpaqueMode: _lowPowerMode || suspendVisuals,
+      reducedMotion: _reducedMotion,
+    );
     final theme = SoundBloomTheme.build(
       brightness: _activeTheme.brightness,
       tokens: tokens,
@@ -641,266 +1046,351 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
       title: 'SoundBloom',
       debugShowCheckedModeBanner: false,
       theme: theme,
-      home: _fullscreen
-          ? ImmersiveFullscreenView(
-              track: current,
-              position: _clock.currentPosition,
-              isPlaying: _clock.isPlaying,
-              lyrics: _currentLyrics,
-              auroraSettings: _activeTheme.toAuroraSettings(),
-              lyricPreset: _lyricPreset,
-              visualizerStyle: _visualizerStyle,
-              layout: _layout,
-              analysis: AudioAnalysisFrame.unavailable,
-              onTogglePlayPause: () => unawaited(_togglePlayPause()),
-              onNext: () => unawaited(_nextTrack()),
-              onPrevious: () => unawaited(_previousTrack()),
-              onExitFullscreen: () => setState(() => _fullscreen = false),
-              onSelectPreset: (p) => setState(() => _lyricPreset = p),
-              onSelectLayout: (l) => setState(() => _layout = l),
-              onSelectVisualizer: (v) => setState(() => _visualizerStyle = v),
-              reducedMotion: _reducedMotion,
-              suspendVisuals: suspendVisuals,
-            )
-          : Scaffold(
-              appBar: AppBar(
-                title: const Row(
-                  children: [
-                    SoundBloomBrandMark(size: 26),
-                    SizedBox(width: 10),
-                    Text('SoundBloom'),
+      home: Builder(
+        builder: (navCtx) => _fullscreen
+            ? ImmersiveFullscreenView(
+                track: current,
+                position: _clock.currentPosition,
+                duration: _clock.duration,
+                isPlaying: _clock.isPlaying,
+                lyrics: _currentLyrics,
+                layout: _layout,
+                lyricPreset: _lyricPreset,
+                visualEffectConfig: _activeTheme.toVisualEffectConfig(),
+                artworkEffectConfig: _activeTheme.toArtworkEffectConfig(),
+                analysis: AudioAnalysisFrame.unavailable,
+                isLiked: current?.isLiked ?? false,
+                lyricFontScale: _activeTheme.lyricFontScale,
+                lyricLineSpacing: _activeTheme.lyricLineSpacing,
+                lyricAlignment: _activeTheme.lyricAlignment,
+                lyricHighlightHex: _activeTheme.lyricHighlightHex,
+                lyricSoftFocusBlur: _activeTheme.lyricSoftFocusBlur,
+                lyricManualOffset: _lyricManualOffset,
+                lyricsLoading: _lyricsLoading,
+                onTogglePlayPause: () => unawaited(_togglePlayPause()),
+                onNext: () => unawaited(_nextTrack()),
+                onPrevious: () => unawaited(_previousTrack()),
+                onSeek: (pos) => unawaited(_seek(pos)),
+                onToggleLike: current == null
+                    ? null
+                    : () {
+                        _db.setTrackLiked(current.id, !current.isLiked);
+                        setState(() => _libraryTracks = _db.getAllTracks());
+                      },
+                onExitFullscreen: () => setState(() => _fullscreen = false),
+                onSelectPreset: (p) {
+                  _applyTheme(_activeTheme.copyWith(lyricPreset: p));
+                },
+                onSelectLayout: (l) {
+                  _applyTheme(_activeTheme.copyWith(nowPlayingLayout: l));
+                },
+                onSelectEffect: (e) {
+                  _applyTheme(_activeTheme.copyWith(visualEffect: e));
+                },
+                onAddLocalLyrics: () => _showMobileLyricsDialog(navCtx),
+                onEditLocalLyrics: () => _showMobileLyricsDialog(navCtx),
+                onReplaceLocalLyrics: () async {
+                  final raw = await _pickFileContent();
+                  if (raw != null && raw.trim().isNotEmpty) {
+                    _saveManualLyrics(raw);
+                  }
+                },
+                onAdjustLyricsTiming: () => _showMobileTimingDialog(navCtx),
+                onRemoveLocalLyrics: _removeCurrentLyrics,
+                onFindOnlineLyrics: _findLyricsOnline,
+                onRetryOnlineLyrics: _retryOnlineLyrics,
+                reducedMotion: _reducedMotion,
+                lowPowerMode: _lowPowerMode || suspendVisuals,
+                suspendVisuals: suspendVisuals,
+              )
+            : Scaffold(
+                appBar: AppBar(
+                  title: const Row(
+                    children: [
+                      SoundBloomBrandMark(size: 26),
+                      SizedBox(width: 10),
+                      Text('SoundBloom'),
+                    ],
+                  ),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Lyrics Style',
+                      onPressed: () {
+                        final nextIdx =
+                            (_lyricPreset.index + 1) % LyricStylePreset.values.length;
+                        _applyTheme(
+                          _activeTheme.copyWith(
+                            lyricPreset: LyricStylePreset.values[nextIdx],
+                          ),
+                        );
+                      },
+                      icon: const TechnicalIcon(TechnicalIconName.lyrics, size: 20),
+                    ),
+                    IconButton(
+                      tooltip: 'Now Playing',
+                      onPressed: () => setState(() => _fullscreen = true),
+                      icon: const TechnicalIcon(TechnicalIconName.effects, size: 20),
+                    ),
                   ],
                 ),
-                actions: [
-                  IconButton(
-                    tooltip: 'Lyrics Style',
-                    onPressed: () {
-                      final nextIdx =
-                          (_lyricPreset.index + 1) % LyricStylePreset.values.length;
-                      setState(
-                        () => _lyricPreset = LyricStylePreset.values[nextIdx],
-                      );
-                    },
-                    icon: const TechnicalIcon(TechnicalIconName.lyrics, size: 20),
-                  ),
-                  IconButton(
-                    tooltip: 'Immersive Fullscreen',
-                    onPressed: () => setState(() => _fullscreen = true),
-                    icon: const TechnicalIcon(TechnicalIconName.aurora, size: 20),
-                  ),
-                ],
-              ),
-              body: Column(
-                children: [
-                  if (_statusMessage != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 4,
+                body: Column(
+                  children: [
+                    if (_statusMessage != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _statusMessage!,
+                                style: theme.textTheme.bodySmall,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              onPressed: () =>
+                                  setState(() => _statusMessage = null),
+                              icon: const Icon(Icons.close),
+                            ),
+                          ],
+                        ),
                       ),
-                      color: theme.colorScheme.surfaceContainerHighest,
-                      child: Row(
+                    Expanded(
+                      child: IndexedStack(
+                        index: _tabIndex,
                         children: [
-                          Expanded(
-                            child: Text(
-                              _statusMessage!,
-                              style: theme.textTheme.bodySmall,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                          _MobileLibraryTab(
+                            tracks: _libraryTracks,
+                            scanning: _scanning,
+                            currentTrackId: current?.id,
+                            onScan: () => unawaited(scanMediaStore()),
+                            onPlayTrack: (i) =>
+                                unawaited(_playFromList(_libraryTracks, i)),
+                            onToggleLike: (t) {
+                              _db.setTrackLiked(t.id, !t.isLiked);
+                              setState(() => _libraryTracks = _db.getAllTracks());
+                            },
+                          ),
+                          _MobileSearchTab(
+                            searching: _searching,
+                            result: _searchResult,
+                            onSearch: _searchGlobal,
+                            onPlayTrack: (list, idx) =>
+                                unawaited(_playFromList(list, idx)),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: AudioStudioView(
+                              config: _dspConfig,
+                              bitPerfectActive: false,
+                              onDisableBitPerfect: () {},
+                              onConfigChanged: (c) => unawaited(_updateDspConfig(c)),
+                              customProfiles: _customProfiles,
+                              onSaveProfile: (p) =>
+                                  setState(() => _customProfiles.add(p)),
+                              sampleRateHz: current?.format.sampleRateHz ?? 48000,
                             ),
                           ),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 16,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                            onPressed: () =>
-                                setState(() => _statusMessage = null),
-                            icon: const Icon(Icons.close),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: _tabIndex == 3
+                                ? ThemeStudioView(
+                                    activeTheme: _activeTheme,
+                                    savedThemes: _savedThemes,
+                                    initialDraft: _themeDraft,
+                                    onSaveDraft: (d) {
+                                      setState(() => _themeDraft = d);
+                                      if (!widget.inMemoryStorage) {
+                                        _db.setSetting(
+                                          'theme_draft_json',
+                                          d == null ? '' : d.exportSbThemeJson(),
+                                        );
+                                      }
+                                    },
+                                    onApplyTheme: _applyTheme,
+                                    onSaveTheme: (t) {
+                                      setState(() {
+                                        _savedThemes.removeWhere((s) => s.id == t.id);
+                                        _savedThemes.add(t);
+                                      });
+                                      _persistAppearance();
+                                    },
+                                    onDeleteTheme: (id) {
+                                      if (SoundBloomThemeConfig.builtInThemes
+                                          .any((b) => b.id == id)) {
+                                        return;
+                                      }
+                                      setState(() {
+                                        _savedThemes.removeWhere((s) => s.id == id);
+                                        if (_activeTheme.id == id) {
+                                          _activeTheme =
+                                              SoundBloomThemeConfig.softLight;
+                                        }
+                                      });
+                                      _persistAppearance();
+                                    },
+                                    onResetDefaults: () =>
+                                        _applyTheme(SoundBloomThemeConfig.softLight),
+                                    workshopListings: _workshopListings,
+                                    workshopBusy: _workshopBusy,
+                                    workshopAuthEmail: _workshopAuth?.email,
+                                    workshopBackendUrl: _workshopBackendUrl,
+                                    workshopStatusMessage: _workshopStatusMessage,
+                                    favoriteThemeIds: _favoriteThemeIds,
+                                    followedCreatorIds: _followedCreatorIds,
+                                    onToggleFavoriteTheme: (id) {
+                                      _db.toggleFavoriteWorkshopTheme(id);
+                                      setState(() {
+                                        _favoriteThemeIds =
+                                            _db.getFavoriteWorkshopThemeIds();
+                                      });
+                                    },
+                                    onToggleFollowCreator: (authorId, authorName) {
+                                      _db.toggleFollowCreator(authorId, authorName);
+                                      setState(() {
+                                        _followedCreatorIds =
+                                            _db.getFollowedCreatorIds();
+                                      });
+                                    },
+                                    onRefreshWorkshop: _refreshWorkshop,
+                                    onPublishToWorkshop: _publishTheme,
+                                    onDownloadWorkshopTheme: _downloadTheme,
+                                    onSubmitReview: _submitReview,
+                                    onReportTheme: _reportTheme,
+                                    onWorkshopLogin: _workshopLogin,
+                                    onWorkshopRegister: _workshopRegister,
+                                    onWorkshopLogout: () => setState(() {
+                                      _workshopAuth = null;
+                                      _workshopStatusMessage = 'Signed out.';
+                                    }),
+                                    onImportThemeFile: _pickFileContent,
+                                    onExportThemeFile: _exportSbThemeFile,
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                          _MobileSettingsTab(
+                            activeTheme: _activeTheme,
+                            matchSystemAppearance: _matchSystemAppearance,
+                            lowPowerMode: _lowPowerMode,
+                            reducedMotion: _reducedMotion,
+                            pauseOnDisconnect: _pauseOnDisconnect,
+                            suspendVisualsInBg: _suspendVisualsInBg,
+                            audioDevices: _audioDevices,
+                            lyricPreset: _lyricPreset,
+                            layout: _layout,
+                            visualEffect: _visualEffect,
+                            artworkEffect: _artworkEffect,
+                            openSubsonicUrl: _openSubsonicUrl,
+                            openSubsonicUser: _openSubsonicUser,
+                            onSelectBuiltInTheme: (t) {
+                              setState(() => _matchSystemAppearance = false);
+                              _applyTheme(t);
+                            },
+                            onMatchSystemChanged: (val) {
+                              setState(() => _matchSystemAppearance = val);
+                              if (val) {
+                                _syncSystemBrightness(
+                                  WidgetsBinding.instance.platformDispatcher
+                                      .platformBrightness,
+                                );
+                              } else {
+                                _persistAppearance();
+                              }
+                            },
+                            onLowPowerChanged: (v) =>
+                                setState(() => _lowPowerMode = v),
+                            onReducedMotionChanged: (v) =>
+                                setState(() => _reducedMotion = v),
+                            onPauseDisconnectChanged: (v) async {
+                              setState(() => _pauseOnDisconnect = v);
+                              if (Platform.isAndroid && !widget.inMemoryStorage) {
+                                await _audioChannel.invokeMethod(
+                                  'updateMedia3Config',
+                                  {'pauseOnHeadphonesDisconnected': v},
+                                );
+                              }
+                            },
+                            onSuspendVisualsChanged: (v) =>
+                                setState(() => _suspendVisualsInBg = v),
+                            onLyricPresetChanged: (p) => _applyTheme(
+                              _activeTheme.copyWith(lyricPreset: p),
+                            ),
+                            onLayoutChanged: (l) => _applyTheme(
+                              _activeTheme.copyWith(nowPlayingLayout: l),
+                            ),
+                            onVisualEffectChanged: (e) => _applyTheme(
+                              _activeTheme.copyWith(visualEffect: e),
+                            ),
+                            onArtworkEffectChanged: (a) => _applyTheme(
+                              _activeTheme.copyWith(artworkEffect: a),
+                            ),
+                            onRefreshDevices: refreshAudioDevices,
+                            onConfigureOpenSubsonic: (url, user, pass) {
+                              setState(() {
+                                _openSubsonicUrl = url.trim();
+                                _openSubsonicUser = user.trim();
+                                _rebuildDiscovery(pass);
+                                _statusMessage = _openSubsonicUrl.isEmpty
+                                    ? 'OpenSubsonic disconnected.'
+                                    : 'OpenSubsonic connected: $_openSubsonicUrl';
+                              });
+                            },
                           ),
                         ],
                       ),
                     ),
-                  Expanded(
-                    child: IndexedStack(
-                      index: _tabIndex,
-                      children: [
-                        _MobileLibraryTab(
-                          tracks: _libraryTracks,
-                          scanning: _scanning,
-                          currentTrackId: current?.id,
-                          onScan: () => unawaited(scanMediaStore()),
-                          onPlayTrack: (i) =>
-                              unawaited(_playFromList(_libraryTracks, i)),
-                          onToggleLike: (t) {
-                            _db.setTrackLiked(t.id, !t.isLiked);
-                            setState(() => _libraryTracks = _db.getAllTracks());
-                          },
-                        ),
-                        _MobileSearchTab(
-                          searching: _searching,
-                          result: _searchResult,
-                          onSearch: _searchGlobal,
-                          onPlayTrack: (list, idx) =>
-                              unawaited(_playFromList(list, idx)),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: AudioStudioView(
-                            config: _dspConfig,
-                            bitPerfectActive: false,
-                            onDisableBitPerfect: () {},
-                            onConfigChanged: (c) => unawaited(_updateDspConfig(c)),
-                            customProfiles: _customProfiles,
-                            onSaveProfile: (p) =>
-                                setState(() => _customProfiles.add(p)),
-                            sampleRateHz: current?.format.sampleRateHz ?? 48000,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  FilledButton.tonal(
-                                    onPressed: _exportSbThemeFile,
-                                    child: const Text('Save .sbtheme File'),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Expanded(
-                                child: ThemeStudioView(
-                                  activeTheme: _activeTheme,
-                                  savedThemes: _savedThemes,
-                                  onApplyTheme: (t) => setState(() {
-                                    _activeTheme = t;
-                                    _lyricPreset = t.lyricPreset;
-                                    _visualizerStyle = t.visualizerStyle;
-                                  }),
-                                  onSaveTheme: (t) => setState(() {
-                                    if (!_savedThemes.any((s) => s.id == t.id)) {
-                                      _savedThemes.add(t);
-                                    }
-                                  }),
-                                  onDeleteTheme: (id) => setState(
-                                    () => _savedThemes
-                                        .removeWhere((s) => s.id == id),
-                                  ),
-                                  onResetDefaults: () => setState(
-                                    () => _activeTheme =
-                                        SoundBloomThemeConfig.defaultDark,
-                                  ),
-                                  workshopListings: _workshopListings,
-                                  workshopBusy: _workshopBusy,
-                                  workshopAuthEmail: _workshopAuth?.email,
-                                  workshopBackendUrl: _workshopBackendUrl,
-                                  workshopStatusMessage: _workshopStatusMessage,
-                                  onRefreshWorkshop: _refreshWorkshop,
-                                  onPublishToWorkshop: _publishTheme,
-                                  onDownloadWorkshopTheme: _downloadTheme,
-                                  onWorkshopLogin: _workshopLogin,
-                                  onWorkshopRegister: _workshopRegister,
-                                  onWorkshopLogout: () => setState(() {
-                                    _workshopAuth = null;
-                                    _workshopStatusMessage = 'Signed out.';
-                                  }),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        _MobileSettingsTab(
-                          darkMode: _activeTheme.brightness == Brightness.dark,
-                          lowPowerMode: _lowPowerMode,
-                          reducedMotion: _reducedMotion,
-                          pauseOnDisconnect: _pauseOnDisconnect,
-                          suspendVisualsInBg: _suspendVisualsInBg,
-                          audioDevices: _audioDevices,
-                          lyricPreset: _lyricPreset,
-                          openSubsonicUrl: _openSubsonicUrl,
-                          openSubsonicUser: _openSubsonicUser,
-                          onToggleDarkMode: (dark) => setState(() {
-                            _activeTheme = dark
-                                ? SoundBloomThemeConfig.defaultDark
-                                : SoundBloomThemeConfig.defaultLight;
-                          }),
-                          onLowPowerChanged: (v) =>
-                              setState(() => _lowPowerMode = v),
-                          onReducedMotionChanged: (v) =>
-                              setState(() => _reducedMotion = v),
-                          onPauseDisconnectChanged: (v) async {
-                            setState(() => _pauseOnDisconnect = v);
-                            if (Platform.isAndroid && !widget.inMemoryStorage) {
-                              await _audioChannel.invokeMethod(
-                                'updateMedia3Config',
-                                {'pauseOnHeadphonesDisconnected': v},
-                              );
-                            }
-                          },
-                          onSuspendVisualsChanged: (v) =>
-                              setState(() => _suspendVisualsInBg = v),
-                          onLyricPresetChanged: (p) =>
-                              setState(() => _lyricPreset = p),
-                          onRefreshDevices: refreshAudioDevices,
-                          onConfigureOpenSubsonic: (url, user, pass) {
-                            setState(() {
-                              _openSubsonicUrl = url.trim();
-                              _openSubsonicUser = user.trim();
-                              _rebuildDiscovery(pass);
-                              _statusMessage = _openSubsonicUrl.isEmpty
-                                  ? 'OpenSubsonic disconnected.'
-                                  : 'OpenSubsonic connected: $_openSubsonicUrl';
-                            });
-                          },
-                        ),
-                      ],
+                    if (current != null)
+                      _MobileMiniPlayer(
+                        track: current,
+                        isPlaying: _clock.isPlaying,
+                        position: _clock.currentPosition,
+                        duration: _clock.duration,
+                        onTogglePlayPause: () => unawaited(_togglePlayPause()),
+                        onNext: () => unawaited(_nextTrack()),
+                        onPrevious: () => unawaited(_previousTrack()),
+                        onSeek: (d) => unawaited(_seek(d)),
+                        onOpenFullscreen: () => setState(() => _fullscreen = true),
+                      ),
+                  ],
+                ),
+                bottomNavigationBar: NavigationBar(
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                  destinations: const [
+                    NavigationDestination(
+                      icon: TechnicalIcon(TechnicalIconName.library, size: 20),
+                      label: 'Library',
                     ),
-                  ),
-                  if (current != null)
-                    _MobileMiniPlayer(
-                      track: current,
-                      isPlaying: _clock.isPlaying,
-                      position: _clock.currentPosition,
-                      duration: _clock.duration,
-                      onTogglePlayPause: () => unawaited(_togglePlayPause()),
-                      onNext: () => unawaited(_nextTrack()),
-                      onPrevious: () => unawaited(_previousTrack()),
-                      onSeek: (d) => unawaited(_seek(d)),
-                      onOpenFullscreen: () => setState(() => _fullscreen = true),
+                    NavigationDestination(
+                      icon: TechnicalIcon(TechnicalIconName.search, size: 20),
+                      label: 'Search',
                     ),
-                ],
+                    NavigationDestination(
+                      icon: TechnicalIcon(TechnicalIconName.eq, size: 20),
+                      label: 'Equalizer',
+                    ),
+                    NavigationDestination(
+                      icon: TechnicalIcon(TechnicalIconName.palette, size: 20),
+                      label: 'Themes',
+                    ),
+                    NavigationDestination(
+                      icon: TechnicalIcon(TechnicalIconName.settings, size: 20),
+                      label: 'Settings',
+                    ),
+                  ],
+                ),
               ),
-              bottomNavigationBar: NavigationBar(
-                selectedIndex: _tabIndex,
-                onDestinationSelected: (i) => setState(() => _tabIndex = i),
-                destinations: const [
-                  NavigationDestination(
-                    icon: TechnicalIcon(TechnicalIconName.library, size: 20),
-                    label: 'Library',
-                  ),
-                  NavigationDestination(
-                    icon: TechnicalIcon(TechnicalIconName.search, size: 20),
-                    label: 'Search',
-                  ),
-                  NavigationDestination(
-                    icon: TechnicalIcon(TechnicalIconName.eq, size: 20),
-                    label: 'Audio Studio',
-                  ),
-                  NavigationDestination(
-                    icon: TechnicalIcon(TechnicalIconName.palette, size: 20),
-                    label: 'Themes',
-                  ),
-                  NavigationDestination(
-                    icon: TechnicalIcon(TechnicalIconName.settings, size: 20),
-                    label: 'Settings',
-                  ),
-                ],
-              ),
-            ),
+      ),
     );
   }
 }
@@ -1107,40 +1597,56 @@ class _MobileSearchTabState extends State<_MobileSearchTab> {
 
 class _MobileSettingsTab extends StatefulWidget {
   const _MobileSettingsTab({
-    required this.darkMode,
+    required this.activeTheme,
+    required this.matchSystemAppearance,
     required this.lowPowerMode,
     required this.reducedMotion,
     required this.pauseOnDisconnect,
     required this.suspendVisualsInBg,
     required this.audioDevices,
     required this.lyricPreset,
+    required this.layout,
+    required this.visualEffect,
+    required this.artworkEffect,
     required this.openSubsonicUrl,
     required this.openSubsonicUser,
-    required this.onToggleDarkMode,
+    required this.onSelectBuiltInTheme,
+    required this.onMatchSystemChanged,
     required this.onLowPowerChanged,
     required this.onReducedMotionChanged,
     required this.onPauseDisconnectChanged,
     required this.onSuspendVisualsChanged,
     required this.onLyricPresetChanged,
+    required this.onLayoutChanged,
+    required this.onVisualEffectChanged,
+    required this.onArtworkEffectChanged,
     required this.onRefreshDevices,
     required this.onConfigureOpenSubsonic,
   });
 
-  final bool darkMode;
+  final SoundBloomThemeConfig activeTheme;
+  final bool matchSystemAppearance;
   final bool lowPowerMode;
   final bool reducedMotion;
   final bool pauseOnDisconnect;
   final bool suspendVisualsInBg;
   final List<Map<String, dynamic>> audioDevices;
   final LyricStylePreset lyricPreset;
+  final NowPlayingLayout layout;
+  final MusicReactiveEffect visualEffect;
+  final ArtworkEffect artworkEffect;
   final String openSubsonicUrl;
   final String openSubsonicUser;
-  final ValueChanged<bool> onToggleDarkMode;
+  final ValueChanged<SoundBloomThemeConfig> onSelectBuiltInTheme;
+  final ValueChanged<bool> onMatchSystemChanged;
   final ValueChanged<bool> onLowPowerChanged;
   final ValueChanged<bool> onReducedMotionChanged;
   final ValueChanged<bool> onPauseDisconnectChanged;
   final ValueChanged<bool> onSuspendVisualsChanged;
   final ValueChanged<LyricStylePreset> onLyricPresetChanged;
+  final ValueChanged<NowPlayingLayout> onLayoutChanged;
+  final ValueChanged<MusicReactiveEffect> onVisualEffectChanged;
+  final ValueChanged<ArtworkEffect> onArtworkEffectChanged;
   final VoidCallback onRefreshDevices;
   final void Function(String url, String user, String pass)
       onConfigureOpenSubsonic;
@@ -1175,15 +1681,108 @@ class _MobileSettingsTabState extends State<_MobileSettingsTab> {
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
+        Text('Appearance', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final presetTheme in SoundBloomThemeConfig.builtInThemes)
+              ChoiceChip(
+                label: Text(presetTheme.name),
+                selected: widget.activeTheme.preset == presetTheme.preset &&
+                    !widget.matchSystemAppearance,
+                onSelected: (_) => widget.onSelectBuiltInTheme(presetTheme),
+              ),
+          ],
+        ),
+        SwitchListTile(
+          title: const Text('Match System Theme (Light / Dark)'),
+          value: widget.matchSystemAppearance,
+          onChanged: widget.onMatchSystemChanged,
+        ),
+        const Divider(height: 24),
+        Text('Visual Effects & Lyrics', style: theme.textTheme.titleLarge),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<NowPlayingLayout>(
+          value: widget.layout,
+          decoration: const InputDecoration(
+            labelText: 'Now Playing Layout',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final l in NowPlayingLayout.values)
+              DropdownMenuItem(value: l, child: Text(l.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) widget.onLayoutChanged(v);
+          },
+        ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<MusicReactiveEffect>(
+          value: widget.visualEffect,
+          decoration: const InputDecoration(
+            labelText: 'Music-Reactive Effect',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final e in MusicReactiveEffect.values)
+              DropdownMenuItem(value: e, child: Text(e.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) widget.onVisualEffectChanged(v);
+          },
+        ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<ArtworkEffect>(
+          value: widget.artworkEffect,
+          decoration: const InputDecoration(
+            labelText: 'Album Artwork Effect',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final a in ArtworkEffect.values)
+              DropdownMenuItem(value: a, child: Text(a.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) widget.onArtworkEffectChanged(v);
+          },
+        ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<LyricStylePreset>(
+          value: widget.lyricPreset,
+          decoration: const InputDecoration(
+            labelText: 'Lyrics Animation Style',
+            border: OutlineInputBorder(),
+          ),
+          items: [
+            for (final p in LyricStylePreset.values)
+              DropdownMenuItem(value: p, child: Text(p.label)),
+          ],
+          onChanged: (v) {
+            if (v != null) widget.onLyricPresetChanged(v);
+          },
+        ),
+        SwitchListTile(
+          title: const Text('Low-Power Opaque Surfaces'),
+          value: widget.lowPowerMode,
+          onChanged: widget.onLowPowerChanged,
+        ),
+        SwitchListTile(
+          title: const Text('Reduced Motion'),
+          value: widget.reducedMotion,
+          onChanged: widget.onReducedMotionChanged,
+        ),
+        const Divider(height: 24),
         Text('Audio & Background Playback', style: theme.textTheme.titleLarge),
         SwitchListTile(
-          title: const Text('Pause on Headphones / Bluetooth / USB DAC Disconnect'),
+          title: const Text('Pause on Headphones Disconnect'),
           value: widget.pauseOnDisconnect,
           onChanged: widget.onPauseDisconnectChanged,
         ),
         SwitchListTile(
-          title: const Text('Battery Optimizer: Suspend Visuals in Background'),
-          subtitle: const Text('Pauses glass & Aurora shaders while Media3 audio plays'),
+          title: const Text('Suspend Visual Effects in Background'),
+          subtitle: const Text('Pauses shaders while audio playback continues cleanly'),
           value: widget.suspendVisualsInBg,
           onChanged: widget.onSuspendVisualsChanged,
         ),
@@ -1202,39 +1801,7 @@ class _MobileSettingsTabState extends State<_MobileSettingsTab> {
           ),
         ),
         const Divider(height: 24),
-        Text('Lyrics & Appearance', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 8),
-        DropdownButtonFormField<LyricStylePreset>(
-          value: widget.lyricPreset,
-          decoration: const InputDecoration(
-            labelText: 'Animated Lyric Style',
-            border: OutlineInputBorder(),
-          ),
-          items: [
-            for (final p in LyricStylePreset.values)
-              DropdownMenuItem(value: p, child: Text(p.label)),
-          ],
-          onChanged: (v) {
-            if (v != null) widget.onLyricPresetChanged(v);
-          },
-        ),
-        SwitchListTile(
-          title: const Text('Dark Midnight Glass'),
-          value: widget.darkMode,
-          onChanged: widget.onToggleDarkMode,
-        ),
-        SwitchListTile(
-          title: const Text('Low-Power Opaque Surfaces'),
-          value: widget.lowPowerMode,
-          onChanged: widget.onLowPowerChanged,
-        ),
-        SwitchListTile(
-          title: const Text('Reduced Motion'),
-          value: widget.reducedMotion,
-          onChanged: widget.onReducedMotionChanged,
-        ),
-        const Divider(height: 24),
-        Text('OpenSubsonic / Navidrome Server', style: theme.textTheme.titleLarge),
+        Text('Personal Media Server (OpenSubsonic)', style: theme.textTheme.titleLarge),
         const SizedBox(height: 8),
         TextField(
           controller: _urlCtrl,

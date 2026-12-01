@@ -85,9 +85,15 @@ abstract final class LyricsParser {
   static final RegExp _offsetTagRegex = RegExp(r'\[offset:([+-]?\d+)\]', caseSensitive: false);
   static final RegExp _rtlRegex = RegExp(r'[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]');
 
+  static const int maxLyricsBytes = 512 * 1024;
+  static final RegExp _unsafeXmlDeclRegex = RegExp(
+    r'<!(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b',
+    caseSensitive: false,
+  );
+
   static ParsedLyrics parseAuto(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || trimmed.length > maxLyricsBytes) {
       return const ParsedLyrics(
         lines: <LyricLine>[],
         precision: LyricSyncPrecision.unsynced,
@@ -171,7 +177,21 @@ abstract final class LyricsParser {
   }
 
   static ParsedLyrics parseTtml(String rawXml) {
-    final doc = XmlDocument.parse(rawXml);
+    if (rawXml.length > maxLyricsBytes || _unsafeXmlDeclRegex.hasMatch(rawXml)) {
+      return const ParsedLyrics(
+        lines: <LyricLine>[],
+        precision: LyricSyncPrecision.unsynced,
+      );
+    }
+    final XmlDocument doc;
+    try {
+      doc = XmlDocument.parse(rawXml);
+    } catch (_) {
+      return const ParsedLyrics(
+        lines: <LyricLine>[],
+        precision: LyricSyncPrecision.unsynced,
+      );
+    }
     final lines = <LyricLine>[];
     bool anyWordSync = false;
 

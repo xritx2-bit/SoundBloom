@@ -1,7 +1,10 @@
 #include "background_bridge.h"
 
+#include <commdlg.h>
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
+
+#pragma comment(lib, "comdlg32.lib")
 #include <roapi.h>
 #include <shellapi.h>
 #include <SystemMediaTransportControlsInterop.h>
@@ -41,6 +44,17 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   MultiByteToWideChar(
       CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), wide.data(), needed);
   return wide;
+}
+
+std::string WideToUtf8(const std::wstring& wide) {
+  if (wide.empty()) return std::string();
+  const int needed = WideCharToMultiByte(
+      CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) return std::string();
+  std::string utf8(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(
+      CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), utf8.data(), needed, nullptr, nullptr);
+  return utf8;
 }
 
 std::string LookupString(const flutter::EncodableMap& map, const char* key) {
@@ -168,6 +182,53 @@ void SoundBloomBackgroundBridge::AttachFlutterController(
         if (method == "requestQuit") {
           result->Success();
           CompleteCleanExit();
+          return;
+        }
+        if (method == "pickOpenFile") {
+          std::string mode = "lyrics";
+          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {
+            const auto found = LookupString(*map, "mode");
+            if (!found.empty()) mode = found;
+          }
+          wchar_t path_buf[MAX_PATH * 2] = {};
+          OPENFILENAMEW ofn{};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = hwnd_;
+          ofn.lpstrFilter = (mode == "theme")
+              ? L"SoundBloom Theme (*.sbtheme;*.json)\0*.sbtheme;*.json\0\0"
+              : L"Lyrics Files (*.lrc;*.ttml;*.txt)\0*.lrc;*.ttml;*.txt\0\0";
+          ofn.lpstrFile = path_buf;
+          ofn.nMaxFile = static_cast<DWORD>(std::size(path_buf));
+          ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+          if (GetOpenFileNameW(&ofn)) {
+            result->Success(flutter::EncodableValue(WideToUtf8(std::wstring(path_buf))));
+          } else {
+            result->Success();
+          }
+          return;
+        }
+        if (method == "pickSaveFile") {
+          std::string suggested = "theme.sbtheme";
+          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {
+            const auto found = LookupString(*map, "suggestedName");
+            if (!found.empty()) suggested = found;
+          }
+          std::wstring wide_name = Utf8ToWide(suggested);
+          wchar_t path_buf[MAX_PATH * 2] = {};
+          wcsncpy_s(path_buf, wide_name.c_str(), _TRUNCATE);
+          OPENFILENAMEW ofn{};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = hwnd_;
+          ofn.lpstrFilter = L"SoundBloom Theme (*.sbtheme)\0*.sbtheme\0\0";
+          ofn.lpstrDefExt = L"sbtheme";
+          ofn.lpstrFile = path_buf;
+          ofn.nMaxFile = static_cast<DWORD>(std::size(path_buf));
+          ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+          if (GetSaveFileNameW(&ofn)) {
+            result->Success(flutter::EncodableValue(WideToUtf8(std::wstring(path_buf))));
+          } else {
+            result->Success();
+          }
           return;
         }
         result->NotImplemented();

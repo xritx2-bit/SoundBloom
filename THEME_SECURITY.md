@@ -10,11 +10,11 @@ Themes in SoundBloom are strictly **declarative styling presets**:
 - Zero scripts, templates, macros, WebViews, native DLLs, or custom user shader programs (`.glsl`, `.wgsl`, `.hlsl`, `.spv`) are ever loaded or executed.
 - Themes cannot read credentials, touch local library files, inspect audio buffers, modify DSP filters, or make outbound network requests.
 
-## 2. `.sbtheme` Schema v1 Validation (Client & Server)
+## 2. `.sbtheme` Schema v2 Validation & v1 Migration (Client & Server)
 - **Payload Size Cap:** Strictly rejected above `64 KB` (`65,536` bytes).
-- **Schema & Key Allowlist:** Both `backend/main.py` (`_ALLOWED_THEME_KEYS`) and `SoundBloomThemeConfig.parseSbThemeJson` require `schemaVersion == 1`, reject `shaderCode`/`glsl`/`script`/`eval`/`command`/`webhook`/`networkUrl`, and clamp all numeric floats (`blurSigma`, `tintOpacity`, `panelRadius`, `auroraBrightness`, `auroraSpeedSeconds`, `lyricFontScale`).
+- **Schema & Key Allowlist:** Both `backend/main.py` (`_ALLOWED_THEME_KEYS`) and `SoundBloomThemeConfig.parseSbThemeJson` support schema `v2` (and safe `v1` migration stripping legacy Aurora keys), reject `shaderCode`/`glsl`/`script`/`eval`/`command`/`webhook`/`networkUrl`, and clamp all numeric floats/integers (`glassBlurSigma`, `glassTintOpacity`, `panelRadius`, `effectIntensity`, `effectSpeed`, `artworkDiffusionBlur`, `lyricFontScale`, etc.).
 - **Stored XSS Prevention:** Control characters, HTML angle brackets (`<`, `>`), `javascript:`, `vbscript:`, `data:text/html`, and `on\w+=` event attributes are rejected on publish and stripped by `WorkshopPackageValidator.sanitizeWorkshopMetadataText`.
-- **Safe Recovery:** SoundBloom always keeps immutable built-in fallback presets (`defaultDark`, `defaultLight`) and supports one-click `resetDefaultTheme()`.
+- **Safe Recovery:** SoundBloom always keeps immutable built-in fallback presets (`softLight` default, `liquidGlass`, `midnightMinimal`, `amoled`) and supports one-click `resetDefaultTheme()`.
 
 ## 3. Packaged Bundle & Asset Limits (`WorkshopPackageValidator`)
 When inspecting packaged ZIP bundles before extraction:

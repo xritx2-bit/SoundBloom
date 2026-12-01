@@ -5,7 +5,7 @@ import 'motion_tokens.dart';
 
 /// Identifiers for SoundBloom's geometric 1.5px stroke Technical icon set.
 enum TechnicalIconName {
-  aurora('aurora'),
+  effects('effects'),
   bitPerfect('bit_perfect'),
   dac('dac'),
   discover('discover'),
