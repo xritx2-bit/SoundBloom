@@ -102,7 +102,7 @@ void main() {
         of: find.byKey(const Key('library_track_list')),
         matching: find.byWidgetPredicate((widget) =>
             widget is Scrollable && widget.axisDirection == AxisDirection.down),
-      ),
+      ).first,
     );
     expect(find.text('HiRes Sine 96k'), findsOneWidget);
 
