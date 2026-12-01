@@ -21,6 +21,31 @@ All local offline features, zero-key global discovery providers, Windows USB DAC
 
 ---
 
+## 1A. Production Account Email Delivery (Mandatory Before Public Registration)
+
+The production API now requires a configured authenticated SMTP provider for
+email verification and password reset. Without valid SMTP settings, these
+endpoints return HTTP 503 instead of misleading users that an email was sent.
+
+Configure `SOUNDBLOOM_SMTP_HOST`, `SOUNDBLOOM_SMTP_PORT`,
+`SOUNDBLOOM_SMTP_USERNAME`, `SOUNDBLOOM_SMTP_PASSWORD`,
+`SOUNDBLOOM_SMTP_FROM` and `SOUNDBLOOM_SMTP_TLS_MODE` in the **backend-only**
+secret store. Use `ssl` with implicit TLS, typically port 465, or
+`starttls`, typically port 587. Do not enable plaintext SMTP.
+Copy only the placeholder names from `backend/.env.example`; never commit values.
+
+Verification tokens are delivered by email and are not returned by production
+API responses. The receiving app must provide a way to paste a one-time token
+into the appropriate email-verification or password-reset form.
+
+Before public release, test actual mail delivery (including spam-folder
+behavior, sender domain SPF/DKIM/DMARC, DNS, rate limits, retries and failure
+recovery) against an approved email provider. A durable outbox/worker is still
+recommended before scaling traffic: synchronous SMTP happens during account
+database transactions at present.
+
+---
+
 ## 2. Code Signing & Update Signing Credentials (Stored Outside Git)
 
 1. **Android Upload Keystore & Ed25519 Manifest Key (Already Generated Locally Outside Git):**
