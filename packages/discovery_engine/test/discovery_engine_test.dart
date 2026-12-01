@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app_core/app_core.dart';
 import 'package:discovery_engine/discovery_engine.dart';
 import 'package:local_storage/local_storage.dart';
@@ -60,4 +62,48 @@ void main() {
     expect(mixes.any((m) => m.id == 'on-repeat'), isTrue);
     expect(mixes.any((m) => m.id == 'rediscover'), isTrue);
   });
+  test('Unified search preserves working results when providers fail or time out', () async {
+    final db = SoundBloomDatabase.openInMemory();
+    addTearDown(db.close);
+    db.upsertTracks([const Track(
+      id: 'local-1',
+      providerId: 'local',
+      title: 'Bloom',
+      artist: 'Artist',
+      album: 'Album',
+      duration: Duration(minutes: 3),
+      format: AudioFormat(codec: 'FLAC', isLossless: true),
+    )]);
+    final engine = DiscoveryEngine(
+      providers: [
+        LocalCatalogProvider(db),
+        _UnavailableProvider('failed', false),
+        _UnavailableProvider('slow', true),
+      ],
+      providerTimeout: const Duration(milliseconds: 100),
+    );
+    final result = await engine.searchAll('Bloom');
+    expect(result.tracks.map((t) => t.id), contains('local-1'));
+    expect(result.providerErrors.keys, containsAll(['failed', 'slow']));
+  });
+}
+
+class _UnavailableProvider implements MusicCatalogProvider {
+  _UnavailableProvider(this.id, this.slow);
+  final String id;
+  final bool slow;
+
+  @override
+  ProviderCapabilities get capabilities => ProviderCapabilities(
+    providerId: id, displayName: id, supportsSearch: true,
+  );
+
+  @override
+  Future<ProviderSearchResults> search(String query, {int limit = 25}) async {
+    if (slow) return Completer<ProviderSearchResults>().future;
+    throw StateError('Unavailable');
+  }
+
+  @override
+  Future<List<Track>> fetchTrending({String? languageOrTag, int limit = 25}) async => [];
 }

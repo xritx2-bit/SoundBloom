@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:app_core/app_core.dart';
@@ -39,10 +40,12 @@ class DiscoveryEngine {
   DiscoveryEngine({
     required this.providers,
     this.database,
+    this.providerTimeout = const Duration(seconds: 8),
   });
 
   final List<MusicCatalogProvider> providers;
   final SoundBloomDatabase? database;
+  final Duration providerTimeout;
   final List<String> _recentSearches = <String>[];
 
   List<String> get recentSearches => List<String>.unmodifiable(_recentSearches);
@@ -64,7 +67,22 @@ class DiscoveryEngine {
     if (_recentSearches.length > 15) _recentSearches.removeLast();
 
     final responses = await Future.wait(
-      providers.map((p) => p.search(query, limit: limitPerProvider)),
+      providers.where((p) => p.capabilities.supportsSearch).map((p) async {
+        try {
+          return await p.search(query, limit: limitPerProvider.clamp(1, 100))
+              .timeout(providerTimeout);
+        } on TimeoutException {
+          return ProviderSearchResults(
+            providerId: p.capabilities.providerId,
+            error: 'Provider timed out',
+          );
+        } catch (_) {
+          return ProviderSearchResults(
+            providerId: p.capabilities.providerId,
+            error: 'Provider temporarily unavailable',
+          );
+        }
+      }),
     );
 
     final errors = <String, String>{};

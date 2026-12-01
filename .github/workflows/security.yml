@@ -40,6 +40,17 @@ jobs:
           dart pub get
           dart test --name "Partial rescans preserve tracks on other or disconnected folders"
 
+  unified-search-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Run discovery engine tests
+        working-directory: packages/discovery_engine
+        run: |
+          dart pub get
+          dart test
+
   native-and-flutter-security:
     runs-on: windows-latest
     steps:
