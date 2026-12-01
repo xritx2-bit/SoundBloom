@@ -635,7 +635,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     }
   }
 
-  Future<void> _fetchRemoteLyricsForTrack(Track track, int seq) async {
+  Future<bool> _fetchRemoteLyricsForTrack(Track track, int seq) async {
     if (mounted) setState(() => _lyricsLoading = true);
     try {
       final fetched = await _lyricsLookup.fetchLyrics(
@@ -646,14 +646,16 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
         isCancelled: () => !mounted || seq != _lyricsRequestSeq,
       );
       if (seq != _lyricsRequestSeq || !mounted || _queue.currentTrack?.id != track.id) {
-        return;
+        return false;
       }
       if (fetched != null && fetched.lines.isNotEmpty) {
         setState(() {
           _currentLyrics = fetched;
           _currentLyricsRaw = _reconstructRawLyrics(fetched);
         });
+        return true;
       }
+      return false;
     } finally {
       if (seq == _lyricsRequestSeq && mounted) {
         setState(() => _lyricsLoading = false);
@@ -664,17 +666,19 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   Future<void> _retryOnlineLyrics() async {
     final track = _queue.currentTrack;
     if (track == null || track.providerId == 'radio_browser') return;
+    if (_db.getTrackLyrics(track.id)?.isManual == true) return;
     final seq = ++_lyricsRequestSeq;
     await _fetchRemoteLyricsForTrack(track, seq);
   }
 
   Future<void> _findLyricsOnline() async {
     final track = _queue.currentTrack;
-    if (track == null) return;
+    if (track == null || track.providerId == 'radio_browser') return;
+    if (_db.getTrackLyrics(track.id)?.isManual == true) return;
     final seq = ++_lyricsRequestSeq;
-    await _fetchRemoteLyricsForTrack(track, seq);
+    final found = await _fetchRemoteLyricsForTrack(track, seq);
     if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
-    if (_currentLyrics.lines.isNotEmpty) {
+    if (found && _currentLyrics.lines.isNotEmpty) {
       _db.saveTrackLyrics(
         trackId: track.id,
         rawText: _currentLyricsRaw,
@@ -736,7 +740,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
                 TextButton.icon(
                   onPressed: () async {
                     final imported = await _pickFileContent();
-                    if (imported != null && imported.trim().isNotEmpty) {
+                    if (ctx.mounted && imported != null && imported.trim().isNotEmpty) {
                       ctrl.text = imported;
                     }
                   },
@@ -776,6 +780,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
   }
 
   Future<void> _showMobileTimingDialog(BuildContext context) async {
+    final trackId = _queue.currentTrack?.id;
     var offsetMs = _lyricManualOffset.inMilliseconds.toDouble();
     await showDialog<void>(
       context: context,
@@ -793,6 +798,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
                 divisions: 200,
                 onChanged: (v) {
                   setDlgState(() => offsetMs = v);
+                  if (!mounted || _queue.currentTrack?.id != trackId) return;
                   final dur = Duration(milliseconds: v.round());
                   setState(() => _lyricManualOffset = dur);
                   final track = _queue.currentTrack;
