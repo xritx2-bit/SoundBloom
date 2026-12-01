@@ -1,7 +1,13 @@
 -- SoundBloom Production PostgreSQL Hardening & Row-Level Security (Reference Migration)
 -- Enforces least-privilege DB role separation and object-level isolation at the database layer.
 
-CREATE ROLE soundbloom_app WITH LOGIN NOINHERIT;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'soundbloom_app') THEN
+        CREATE ROLE soundbloom_app WITH LOGIN NOINHERIT;
+    END IF;
+END
+$$;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO soundbloom_app;
 

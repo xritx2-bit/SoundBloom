@@ -457,6 +457,55 @@ class BackendSecurityTests(unittest.TestCase):
         self.assertEqual(registration.status_code, 503)
         self.assertEqual(reset.status_code, 503)
 
+    def test_postgres_adapter_sets_rls_context_and_rolls_back_on_error(self) -> None:
+        recorded_sql: list[tuple[str, tuple[object, ...] | list[object]]] = []
+        state = {"committed": 0, "rolled_back": 0, "closed": 0}
+
+        class FakePgConn:
+            def execute(self, sql: str, params=()):
+                recorded_sql.append((sql, params))
+                return self
+
+            def fetchone(self):
+                return None
+
+            def fetchall(self):
+                return []
+
+            def commit(self) -> None:
+                state["committed"] += 1
+
+            def rollback(self) -> None:
+                state["rolled_back"] += 1
+
+            def close(self) -> None:
+                state["closed"] += 1
+
+        fake_pg = FakePgConn()
+        with (
+            patch.dict(os.environ, {"SOUNDBLOOM_DATABASE_URL": "postgresql://soundbloom:pw@db.example.test:5432/soundbloom"}),
+            patch.object(soundbloom_main, "_open_pg_connection", return_value=fake_pg),
+        ):
+            with soundbloom_main.db_session(user_id="user_42", refresh_hash="rhash_1") as conn:
+                conn.execute("SELECT playlist_id FROM synced_playlists WHERE user_id = ?", ("user_42",))
+            self.assertEqual(state["committed"], 1)
+            self.assertEqual(state["closed"], 1)
+            self.assertEqual(
+                recorded_sql,
+                [
+                    ("SELECT set_config('app.current_user_id', %s, true)", ("user_42",)),
+                    ("SELECT set_config('app.current_refresh_hash', %s, true)", ("rhash_1",)),
+                    ("SELECT playlist_id FROM synced_playlists WHERE user_id = %s", ("user_42",)),
+                ],
+            )
+
+            recorded_sql.clear()
+            with self.assertRaises(RuntimeError), soundbloom_main.db_session(user_id="user_42") as conn:
+                conn.execute("INSERT INTO synced_playlists VALUES (?, ?, ?, ?)", ("user_42", "p1", "{}", 1))
+                raise RuntimeError("abort")
+            self.assertEqual(state["committed"], 1)
+            self.assertEqual(state["rolled_back"], 1)
+            self.assertEqual(state["closed"], 2)
 
 
 if __name__ == "__main__":

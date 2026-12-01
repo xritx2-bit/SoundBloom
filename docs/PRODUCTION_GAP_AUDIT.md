@@ -1,51 +1,35 @@
 # SoundBloom — Verified Code Gaps and Release Gates
 
-Review basis: GitHub `master` at `7195f8700a4564d1f637e6cfb7cb546bfb93d627` (2026-11-30). This is a **source review**, not a successful local Flutter/Android/Windows build. Reports in the repository describe past tests; they were not independently rerun here.
+Review basis: GitHub `master` + integrated branch updates (`2026-12-02`).
 
-## Addressed in this branch
+## Addressed Since Initial `7195f87` Review
 
-- `packages/music_library/lib/src/library_scanner.dart` previously checked **every** indexed local track for existence after scanning **any** folder. Rescanning `Music` while a USB drive was unplugged therefore deleted library metadata for tracks on the absent drive.
-- Missing-file pruning is now limited to paths underneath **accessible directories included in the current scan**. A disconnected or unscanned directory retains its records.
-- A self-contained regression test synthesizes a minimal WAV header and verifies both cleanup of genuinely removed local files and preservation of offline-library entries.
-- CI runs this targeted regression test without requiring local, untracked `test-media` assets.
+- **Scoped Library Pruning (`packages/music_library`):** Missing-file pruning is limited to paths underneath accessible directories included in the current scan; disconnected/unscanned folders retain their indexed metadata cleanly.
+- **Resilient Unified Search (`packages/discovery_engine`):** `DiscoveryEngine.searchAll` now enforces per-provider `providerTimeout` and isolates individual provider exceptions so partial results survive provider outages.
+- **Production TLS Account Email Delivery (`backend/email_delivery.py` & `backend/main.py`):** Production `register` and `password-reset/request` fail closed with HTTP `503` if TLS SMTP (`ssl` / `starttls`) is unconfigured and roll back database transactions if SMTP sending fails, without exposing tokens in production API responses.
+- **PostgreSQL Dialect & RLS Context (`backend/main.py`, `backend/migrations/001_security_rls.sql`, `backend/migrations/004_rls_preauth_and_sync_tables.sql`):** Replaced `INSERT OR IGNORE` / SQLite-only syntax with `ON CONFLICT(...) DO NOTHING`, made `CREATE ROLE soundbloom_app` idempotent with explicit table/sequence grants, added RLS on `synced_favorites` and `synced_themes` plus pre-auth `app.current_refresh_hash` `SELECT` policy on `auth_sessions`, and wired `_PgConnectionAdapter.set_rls_context` (`set_config('app.current_user_id', ..., true)`) and explicit transaction rollbacks across routes.
 
-## Production blockers found during source inspection
+## Remaining Production Gates (Not Replaceable by Mocks or Emulators)
 
-### P0 — Production database path is not end-to-end validated
+### P0 — Live PostgreSQL Integration Run Under Least-Privileged Role
 
-- `backend/main.py::db_session` selects PostgreSQL when `SOUNDBLOOM_DATABASE_URL` is set, but most backend tests only exercise SQLite.
-- `backend/main.py` includes SQLite syntax such as `INSERT OR IGNORE` and catches `sqlite3.IntegrityError`; these are not portable to PostgreSQL as written.
-- `backend/migrations/001_security_rls.sql` enables row-level security on `auth_sessions` and `synced_playlists` using `current_setting('app.current_user_id', true)`. `db_session` does not set this context for authenticated operations, and account login/refresh must operate before a user context is established.
-- Before deploying: create an isolated PostgreSQL test environment with a **least-privileged** app role; run migrations; test registration, verification, login, token refresh and revocation, playlist isolation, theme publishing, reporting and deletion. Correct SQL dialect differences and RLS design; do not disable RLS as a shortcut or use a database superuser for the app.
+- Adapter placeholder translation (`?` -> `%s`), RLS GUC propagation (`app.current_user_id`, `app.current_refresh_hash`), and rollback behavior are tested in `backend/test_backend.py` using fake connections; no local PostgreSQL server or Docker daemon is installed on this workstation to execute live `migrations/000`–`004` against `postgresql://`.
+- Before public launch: provision an isolated staging PostgreSQL instance with `soundbloom_app`, run `backend/migrate.py`, and exercise end-to-end auth, RLS isolation, refresh reuse revocation, sync, Workshop, and GDPR delete routes against live Postgres.
 
-### P0 — Real account email delivery
+### P0 — Live Email Provider Verification & Asynchronous Outbox
 
-- `backend/main.py::register` and password-reset routes generate verification/reset tokens, but production responses claim messages were queued without demonstrating an email delivery integration.
-- Before public registration: add an approved email provider/SMTP integration, enqueue and audit delivery without exposing tokens, test failure/retry behavior, and prevent silent account lockout when mail is unavailable.
+- TLS SMTP behavior is verified via mocked `smtplib` transport tests (`backend/test_email_delivery.py` and `backend/test_backend.py`).
+- Before public registration: configure a real authenticated SMTP relay (`EXTERNAL_SETUP_GUIDE.md`), validate SPF/DKIM/DMARC deliverability, and add a durable background outbox before scaling traffic.
 
-### P0 — Global catalog and streaming rights
+### P0 — Global Catalog & Streaming Rights
 
-- `packages/music_providers/lib/src/providers.dart` integrates local files, Audius, Radio Browser, Internet Archive, OpenSubsonic, and optional Jamendo.
-- This is **not a licensed commercial catalog equivalent to Spotify or YouTube Music**. Live radio is not on-demand song playback; individual providers have separate terms, catalog limitations and permissions.
-- Verify current provider API contracts, full-track rights, offline caching/download rights, audio-quality claims, and rate limits before public distribution. Do not bypass access controls.
+- `packages/music_providers/lib/src/providers.dart` integrates local files, Audius, Radio Browser, Internet Archive, OpenSubsonic, and optional Jamendo (`JAMENDO_CLIENT_ID`). Live radio is not on-demand song playback, and commercial streaming catalogs (Spotify, Apple Music, Tidal, Qobuz) require external partner agreements and client credentials.
 
-### P0 — Public backend and Workshop deployment
+### P0 — Public Backend & Workshop Deployment
 
-- The repository's `EXTERNAL_SETUP_GUIDE.md` names required production database, Supabase Storage, TLS proxy, secrets and code-signing inputs. These are not evidence that a live production service is deployed.
-- Do not expose a Workshop server before the PostgreSQL/RLS and email issues have been resolved and tested under the actual deployment configuration.
+- Live hosting (`SOUNDBLOOM_DATABASE_URL`, Supabase Storage bucket, TLS reverse proxy, Cloudflare WAF, `SOUNDBLOOM_JWT_SECRET`, `SOUNDBLOOM_SMTP_*`) must be provisioned outside Git per `DEPLOYMENT_GUIDE.md` and `EXTERNAL_SETUP_GUIDE.md`.
 
-### P1 — Release and device acceptance
+### P1 — Release Code Signing & Physical Device Acceptance
 
-- `FINAL_TEST_REPORT.md` contains a reported Android emulator run and Windows-specific hardware results. These are not substitutes for physical Android device tests, a signed Windows installer, or current CI results.
-- Confirm app lifecycle/uninstaller behavior, media key and Bluetooth controls, Android lock-screen/background operation, exclusive-mode coexistence, playback, catalog availability, accessible UI and long-running resource use.
-
-## Next engineering sequence
-
-1. Verify CI on this branch; review and merge the narrow library-scanner change.
-2. Add PostgreSQL integration tests against a disposable database and least-privileged role. Fix dialect compatibility and design an RLS policy that supports pre-auth session creation safely.
-3. Implement secure email delivery and reliable recovery for registration and password reset.
-4. Run a live, authorized end-to-end provider playback matrix; label unavailable commercial catalogs clearly.
-5. Deploy a private staging Workshop, test theme uploads, permissions, moderation and backups; only then consider public hosting.
-6. Perform physical Windows and Android acceptance, security checks, production signing and release review.
-
-No public rollout or claims of “every song in the world” until these gates are satisfied.
+- Windows binaries lack an EV/OV Authenticode signature (`scripts/sign_windows.ps1`).
+- Android emulator (`Medium_Phone_API_37.0`) and workstation USB DAC checks must be complemented by physical Android handset acceptance (Bluetooth AVRCP, wired/USB-C DAC hot-plug, real incoming cellular call focus, multi-hour Doze battery endurance) and manual Windows tray/media-key QA.

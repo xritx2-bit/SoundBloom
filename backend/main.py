@@ -304,7 +304,7 @@ def get_conn() -> sqlite3.Connection:
 
 
 class _PgConnectionAdapter:
-    """Thin psycopg v3 adapter translating '?' parameter placeholders cleanly."""
+    """Thin psycopg v3 adapter translating '?' placeholders and RLS session GUCs."""
 
     def __init__(self, pg_conn: Any) -> None:
         self._conn = pg_conn
@@ -313,26 +313,68 @@ class _PgConnectionAdapter:
         pg_sql = sql.replace("?", "%s")
         return self._conn.execute(pg_sql, params)
 
+    def set_rls_context(
+        self,
+        *,
+        user_id: str | None = None,
+        refresh_hash: str | None = None,
+    ) -> None:
+        if user_id is not None:
+            self._conn.execute(
+                "SELECT set_config('app.current_user_id', %s, true)",
+                (user_id,),
+            )
+        if refresh_hash is not None:
+            self._conn.execute(
+                "SELECT set_config('app.current_refresh_hash', %s, true)",
+                (refresh_hash,),
+            )
+
     def commit(self) -> None:
         self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
 
     def close(self) -> None:
         self._conn.close()
 
 
+def _set_pg_rls_context(
+    conn: Any,
+    *,
+    user_id: str | None = None,
+    refresh_hash: str | None = None,
+) -> None:
+    if hasattr(conn, "set_rls_context"):
+        conn.set_rls_context(user_id=user_id, refresh_hash=refresh_hash)
+
+
+def _open_pg_connection(db_url: str, *, sslmode: str) -> Any:
+    import psycopg  # type: ignore[import-not-found]
+    from psycopg.rows import dict_row  # type: ignore[import-not-found]
+
+    return psycopg.connect(db_url, row_factory=dict_row, sslmode=sslmode)
+
+
 @contextmanager
-def db_session() -> Iterator[Any]:
+def db_session(
+    *,
+    user_id: str | None = None,
+    refresh_hash: str | None = None,
+) -> Iterator[Any]:
     db_url = os.environ.get("SOUNDBLOOM_DATABASE_URL", DATABASE_URL).strip()
     if db_url.startswith(("postgresql://", "postgres://")):
-        import psycopg  # type: ignore[import-not-found]
-        from psycopg.rows import dict_row  # type: ignore[import-not-found]
-
         sslmode = os.environ.get("SOUNDBLOOM_PG_SSLMODE", "require")
-        pg = psycopg.connect(db_url, row_factory=dict_row, sslmode=sslmode)
+        pg = _open_pg_connection(db_url, sslmode=sslmode)
         adapter = _PgConnectionAdapter(pg)
         try:
+            adapter.set_rls_context(user_id=user_id, refresh_hash=refresh_hash)
             yield adapter
             adapter.commit()
+        except BaseException:
+            adapter.rollback()
+            raise
         finally:
             adapter.close()
         return
@@ -341,6 +383,9 @@ def db_session() -> Iterator[Any]:
     try:
         yield conn
         conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -451,7 +496,7 @@ def _require_auth(authorization: str | None = Header(default=None)) -> AuthConte
     sid = str(claims.get("sid", ""))
     jti = str(claims.get("jti", ""))
 
-    with db_session() as conn:
+    with db_session(user_id=uid) as conn:
         revoked_jti = conn.execute(
             "SELECT 1 FROM revoked_access_tokens WHERE jti = ?", (jti,)
         ).fetchone()
@@ -644,7 +689,7 @@ def health() -> dict[str, str]:
 
 @app.post("/api/v1/auth/register")
 def register(body: RegisterRequest, request: Request) -> dict[str, Any]:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _extract_client_ip(request)
     _check_rate_limit(f"reg:{client_ip}", max_requests=10, window_seconds=300)
 
     email = body.email.lower().strip()
@@ -721,7 +766,7 @@ def verify_email(body: EmailVerifyConfirmRequest) -> dict[str, str]:
 
 @app.post("/api/v1/auth/login")
 def login(body: LoginRequest, request: Request) -> dict[str, Any]:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _extract_client_ip(request)
     email = body.email.lower().strip()
     _check_rate_limit(f"login-ip:{client_ip}", max_requests=25, window_seconds=60)
     if _is_login_locked(email):
@@ -747,6 +792,7 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
             raise HTTPException(status_code=401, detail="Valid MFA code required")
 
         _FAILED_LOGINS.pop(email, None)
+        _set_pg_rls_context(conn, user_id=row["id"])
         now = int(time.time())
         sid = secrets.token_hex(12)
         family_id = secrets.token_hex(12)
@@ -783,13 +829,14 @@ def login(body: LoginRequest, request: Request) -> dict[str, Any]:
 def refresh_session(body: RefreshRequest) -> dict[str, Any]:
     now = int(time.time())
     rhash = _sha256_hex(body.refresh_token)
-    with db_session() as conn:
+    with db_session(refresh_hash=rhash) as conn:
         row = conn.execute(
             "SELECT s.*, u.role FROM auth_sessions s JOIN users u ON u.id = s.user_id WHERE s.refresh_hash = ?",
             (rhash,),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=401, detail="Invalid refresh token")
+        _set_pg_rls_context(conn, user_id=row["user_id"])
         if row["revoked"] == 1:
             # Refresh reuse detection: commit revocation of entire family BEFORE raising HTTPException!
             conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE family_id = ?", (row["family_id"],))
@@ -830,7 +877,7 @@ def refresh_session(body: RefreshRequest) -> dict[str, Any]:
 
 @app.post("/api/v1/auth/logout")
 def logout_current(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE session_id = ?", (auth.session_id,))
         conn.execute(
             "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
@@ -842,7 +889,7 @@ def logout_current(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict
 
 @app.post("/api/v1/auth/logout-all")
 def logout_all_devices(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE user_id = ?", (auth.user_id,))
         conn.execute(
             "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
@@ -854,7 +901,7 @@ def logout_all_devices(auth: Annotated[AuthContext, Depends(_require_auth)]) -> 
 
 @app.get("/api/v1/auth/sessions")
 def list_sessions(auth: Annotated[AuthContext, Depends(_require_auth)]) -> list[dict[str, Any]]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         rows = conn.execute(
             "SELECT session_id, device_label, expires_at, revoked, last_used_at, created_at "
             "FROM auth_sessions WHERE user_id = ? AND revoked = 0 ORDER BY last_used_at DESC LIMIT 50",
@@ -877,7 +924,7 @@ def mfa_setup(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str,
     secret_b32 = base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
     recovery_codes = [secrets.token_hex(4) for _ in range(6)]
     recovery_hashes = [_sha256_hex(c) for c in recovery_codes]
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "UPDATE users SET mfa_secret = ?, recovery_hashes_json = ?, mfa_enabled = 0 WHERE id = ?",
             (secret_b32, json.dumps(recovery_hashes), auth.user_id),
@@ -890,7 +937,7 @@ def mfa_setup(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str,
 def mfa_enable(
     body: MfaVerifyRequest, auth: Annotated[AuthContext, Depends(_require_auth)]
 ) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute("SELECT mfa_secret FROM users WHERE id = ?", (auth.user_id,)).fetchone()
         if not row or not row["mfa_secret"] or not _verify_totp(row["mfa_secret"], body.code):
             raise HTTPException(status_code=400, detail="Invalid TOTP code")
@@ -951,6 +998,7 @@ def confirm_password_reset(body: PasswordResetConfirmRequest) -> dict[str, str]:
             "UPDATE users SET password_hash = ? WHERE id = ?",
             (_hash_password(body.new_password), row["user_id"]),
         )
+        _set_pg_rls_context(conn, user_id=row["user_id"])
         # Revoke all existing sessions upon password reset
         conn.execute("UPDATE auth_sessions SET revoked = 1 WHERE user_id = ?", (row["user_id"],))
         _audit(conn, actor_user_id=row["user_id"], action="auth.pw_reset_confirm", outcome="completed")
@@ -1022,7 +1070,7 @@ def publish_workshop_theme(
 
     tid = secrets.token_hex(12)
     now = int(time.time())
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         count_row = conn.execute(
             "SELECT COUNT(*) AS c FROM workshop_themes WHERE author_id = ?", (auth.user_id,)
         ).fetchone()
@@ -1071,7 +1119,7 @@ def update_workshop_theme(
     auth: Annotated[AuthContext, Depends(_require_auth)],
 ) -> dict[str, Any]:
     safe_json, pkg_hash = _validate_sbtheme_json(body.themeJson)
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute(
             "SELECT author_id, author_name, name, description, downloads, rating_avg, rating_count "
             "FROM workshop_themes WHERE id = ?",
@@ -1161,7 +1209,7 @@ def submit_workshop_review(
     clean_comment = _sanitize_text(body.comment, 400)
     now = int(time.time())
     rid = secrets.token_hex(12)
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         theme_row = conn.execute(
             "SELECT id FROM workshop_themes WHERE id = ? AND moderation_status = 'approved'",
             (theme_id,),
@@ -1242,7 +1290,7 @@ def download_workshop_theme(theme_id: str) -> dict[str, Any]:
 def delete_workshop_theme(
     theme_id: str, auth: Annotated[AuthContext, Depends(_require_auth)]
 ) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute(
             "SELECT author_id FROM workshop_themes WHERE id = ?", (theme_id,)
         ).fetchone()
@@ -1264,7 +1312,7 @@ def report_workshop_theme(
 ) -> dict[str, str]:
     clean_reason = _sanitize_text(body.reason, 240)
     now = int(time.time())
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute("SELECT id FROM workshop_themes WHERE id = ?", (theme_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Theme not found")
@@ -1298,7 +1346,7 @@ def moderate_workshop_theme(
     body: ModerationUpdateRequest,
     auth: Annotated[AuthContext, Depends(_require_moderator)],
 ) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute("SELECT id FROM workshop_themes WHERE id = ?", (theme_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Theme not found")
@@ -1333,7 +1381,7 @@ def upsert_synced_playlist(
         raise HTTPException(status_code=400, detail="Invalid playlist JSON") from exc
 
     now = int(time.time())
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "INSERT INTO synced_playlists (user_id, playlist_id, payload_json, updated_at) "
             "VALUES (?, ?, ?, ?) "
@@ -1347,7 +1395,7 @@ def upsert_synced_playlist(
 def get_synced_playlist(
     playlist_id: str, auth: Annotated[AuthContext, Depends(_require_auth)]
 ) -> dict[str, Any]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute(
             "SELECT playlist_id, payload_json, updated_at FROM synced_playlists WHERE user_id = ? AND playlist_id = ?",
             (auth.user_id, playlist_id),
@@ -1363,7 +1411,7 @@ def get_synced_playlist(
 
 @app.get("/api/v1/profile")
 def get_profile(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, Any]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute(
             "SELECT id, email, display_name, role, email_verified, mfa_enabled, created_at FROM users WHERE id = ?",
             (auth.user_id,),
@@ -1378,7 +1426,7 @@ def update_profile(
     body: ProfileUpdateRequest, auth: Annotated[AuthContext, Depends(_require_auth)]
 ) -> dict[str, Any]:
     clean = _sanitize_text(body.display_name, 60)
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "UPDATE users SET display_name = ? WHERE id = ?",
             (clean, auth.user_id),
@@ -1396,7 +1444,7 @@ def put_synced_favorites(
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="Invalid favorites JSON") from exc
     now = int(time.time())
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "INSERT INTO synced_favorites (user_id, payload_json, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
@@ -1407,7 +1455,7 @@ def put_synced_favorites(
 
 @app.get("/api/v1/sync/favorites")
 def get_synced_favorites(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, Any]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         row = conn.execute(
             "SELECT payload_json, updated_at FROM synced_favorites WHERE user_id = ?",
             (auth.user_id,),
@@ -1428,7 +1476,7 @@ def put_synced_theme(
         raise HTTPException(status_code=400, detail="Invalid theme ID")
     safe_json, _ = _validate_sbtheme_json(body.payloadJson)
     now = int(time.time())
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "INSERT INTO synced_themes (user_id, theme_id, payload_json, updated_at) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(user_id, theme_id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
@@ -1439,7 +1487,7 @@ def put_synced_theme(
 
 @app.get("/api/v1/sync/themes")
 def get_synced_themes(auth: Annotated[AuthContext, Depends(_require_auth)]) -> list[dict[str, Any]]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         rows = conn.execute(
             "SELECT theme_id, payload_json, updated_at FROM synced_themes WHERE user_id = ? ORDER BY updated_at DESC",
             (auth.user_id,),
@@ -1461,7 +1509,7 @@ def get_synced_themes(auth: Annotated[AuthContext, Depends(_require_auth)]) -> l
 
 @app.get("/api/v1/account/export")
 def export_account_data(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, Any]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         user = conn.execute(
             "SELECT id, email, display_name, email_verified, mfa_enabled, created_at FROM users WHERE id = ?",
             (auth.user_id,),
@@ -1485,7 +1533,7 @@ def export_account_data(auth: Annotated[AuthContext, Depends(_require_auth)]) ->
 
 @app.delete("/api/v1/account")
 def delete_account(auth: Annotated[AuthContext, Depends(_require_auth)]) -> dict[str, str]:
-    with db_session() as conn:
+    with db_session(user_id=auth.user_id) as conn:
         conn.execute(
             "INSERT INTO revoked_access_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT(jti) DO NOTHING",
             (auth.jti, int(time.time()) + ACCESS_TTL_SECONDS),

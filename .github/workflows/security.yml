@@ -80,20 +80,36 @@ jobs:
               }
             }
           }
-          Push-Location apps/desktop
-          try {
-            flutter pub get
-            if ($LASTEXITCODE -ne 0) { throw 'pub get failed for desktop' }
-          } finally {
-            Pop-Location
+          foreach ($appDir in @('apps/desktop', 'apps/mobile')) {
+            Push-Location $appDir
+            try {
+              flutter pub get
+              if ($LASTEXITCODE -ne 0) { throw "pub get failed for $appDir" }
+            } finally {
+              Pop-Location
+            }
           }
       - name: Run Dart/Flutter security suites & static analysis
         shell: pwsh
         run: |
-          cd packages/app_core; dart test; cd ../..
-          cd packages/local_storage; dart test; cd ../..
-          cd packages/theme_studio; flutter test; cd ../..
-          cd packages/music_providers; dart test; cd ../..
-          cd packages/playback_state; dart test; cd ../..
-          cd apps/desktop; flutter test; cd ../..
-          dart analyze packages/app_core packages/audio_engine packages/local_storage packages/music_providers packages/theme_studio packages/playback_state apps/desktop
+          $ErrorActionPreference = 'Stop'
+          foreach ($pkg in @('packages/app_core', 'packages/local_storage', 'packages/music_library', 'packages/music_providers', 'packages/discovery_engine', 'packages/playback_state')) {
+            Push-Location $pkg
+            try {
+              dart test -j 1
+              if ($LASTEXITCODE -ne 0) { throw "dart test failed for $pkg" }
+            } finally {
+              Pop-Location
+            }
+          }
+          foreach ($fpkg in @('packages/theme_studio', 'apps/desktop', 'apps/mobile')) {
+            Push-Location $fpkg
+            try {
+              flutter test -j 1
+              if ($LASTEXITCODE -ne 0) { throw "flutter test failed for $fpkg" }
+            } finally {
+              Pop-Location
+            }
+          }
+          dart analyze packages/app_core packages/audio_engine packages/local_storage packages/music_library packages/music_providers packages/discovery_engine packages/theme_studio packages/playback_state apps/desktop apps/mobile
+          if ($LASTEXITCODE -ne 0) { throw 'dart analyze failed' }
