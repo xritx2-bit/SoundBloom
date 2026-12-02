@@ -33,6 +33,30 @@ class EqBand {
       enabled: enabled ?? this.enabled,
     );
   }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'frequencyHz': frequencyHz,
+        'gainDb': gainDb,
+        'q': q,
+        'type': type.name,
+        'enabled': enabled,
+      };
+
+  factory EqBand.fromJson(Map<String, dynamic> json) {
+    final typeName = '${json['type'] ?? 'peak'}';
+    final resolvedType = BiquadFilterType.values.firstWhere(
+      (t) => t.name == typeName,
+      orElse: () => BiquadFilterType.peak,
+    );
+    return EqBand(
+      frequencyHz:
+          ((json['frequencyHz'] as num?)?.toDouble() ?? 1000.0).clamp(16.0, 24000.0),
+      gainDb: ((json['gainDb'] as num?)?.toDouble() ?? 0.0).clamp(-24.0, 24.0),
+      q: ((json['q'] as num?)?.toDouble() ?? 1.41).clamp(0.1, 24.0),
+      type: resolvedType,
+      enabled: json['enabled'] != false,
+    );
+  }
 }
 
 /// Double-precision (64-bit float) RBJ Audio EQ Cookbook biquad filter.

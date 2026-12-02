@@ -208,10 +208,12 @@ class SoundBloomMediaService : MediaSessionService() {
                     val levelRange = eq.bandLevelRange
                     val minLevel = levelRange[0].toInt()
                     val maxLevel = levelRange[1].toInt()
+                    val preampOffsetDb = if (lastPreampDb < 0.0) lastPreampDb else 0.0
                     for (bandIdx in 0 until bands) {
                         val srcIdx = ((bandIdx.toDouble() / bands.coerceAtLeast(1)) *
                             lastBandGainsDb.size).toInt().coerceIn(0, lastBandGainsDb.size - 1)
-                        val millibels = (lastBandGainsDb[srcIdx] * 100.0).roundToInt()
+                        val millibels = ((lastBandGainsDb[srcIdx] + preampOffsetDb) * 100.0)
+                            .roundToInt()
                             .coerceIn(minLevel, maxLevel)
                         eq.setBandLevel(bandIdx.toShort(), millibels.toShort())
                     }

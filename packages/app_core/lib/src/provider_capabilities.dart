@@ -8,6 +8,7 @@ class ProviderCapabilities {
     required this.displayName,
     this.supportsSearch = false,
     this.supportsFullTrackPlayback = false,
+    this.supportsLiveRadio = false,
     this.supportsMetadata = false,
     this.supportsArtwork = false,
     this.supportsArtistAndAlbumInfo = false,
@@ -24,6 +25,7 @@ class ProviderCapabilities {
   final String displayName;
   final bool supportsSearch;
   final bool supportsFullTrackPlayback;
+  final bool supportsLiveRadio;
   final bool supportsMetadata;
   final bool supportsArtwork;
   final bool supportsArtistAndAlbumInfo;

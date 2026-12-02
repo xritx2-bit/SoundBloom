@@ -19,6 +19,10 @@ class LrclibLyricsClient {
     return '${title.trim().toLowerCase()}|${artist.trim().toLowerCase()}|$sec';
   }
 
+  static const Map<String, String> _requestHeaders = <String, String>{
+    'User-Agent': 'SoundBloom/0.1.0 (https://github.com/xritx2-bit/SoundBloom)',
+  };
+
   void clearCache() => _cache.clear();
 
   Future<ParsedLyrics?> fetchLyrics({
@@ -26,6 +30,7 @@ class LrclibLyricsClient {
     required String artist,
     String? album,
     Duration? duration,
+    bool forceRefresh = false,
     bool Function()? isCancelled,
   }) async {
     final cleanTitle = title.trim();
@@ -33,7 +38,7 @@ class LrclibLyricsClient {
     if (cleanTitle.isEmpty) return null;
 
     final key = _cacheKey(cleanTitle, cleanArtist, duration);
-    if (_cache.containsKey(key)) {
+    if (!forceRefresh && _cache.containsKey(key)) {
       return _cache[key];
     }
 
@@ -81,6 +86,7 @@ class LrclibLyricsClient {
       );
       final searchResp = await SoundBloomHttpHelper.fetchTextBounded(
         searchUri.toString(),
+        headers: _requestHeaders,
         maxBytes: 256 * 1024,
         timeout: const Duration(seconds: 6),
       );
@@ -132,6 +138,7 @@ class LrclibLyricsClient {
   }) async {
     final resp = await SoundBloomHttpHelper.fetchTextBounded(
       uri.toString(),
+      headers: _requestHeaders,
       maxBytes: 256 * 1024,
       timeout: const Duration(seconds: 6),
     );

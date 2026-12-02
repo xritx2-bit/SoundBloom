@@ -17,8 +17,9 @@ All Android verification on `0.1.0` ran on the `Medium_Phone_API_37.0` emulator 
 - Multi-hour physical device Doze / vendor battery-saver background playback endurance.
 
 ## 3. Commercial Streaming Catalogs Requiring Partner Agreements
-- Built-in global streaming (`Audius`, `Internet Archive Audio`, `Radio Browser`), synced lyrics (`LRCLIB`), and `OpenSubsonic` personal servers work without commercial fees or API keys.
-- `JamendoCatalogProvider` requires a free/commercial developer `JAMENDO_CLIENT_ID` at build time.
+- Built-in global streaming (`Audius` streaming catalog, `Internet Archive Audio` filtered to items passing `InternetArchiveCatalogProvider.isOpenLicenseDoc` CC/Public Domain/`etree` checks without `access-restricted-item`, `Radio Browser` live broadcast streams where `supportsLiveRadio = true` and `supportsOfflineDownloads = false`), synced lyrics (`LRCLIB`), and `OpenSubsonic` personal servers work without commercial fees or API keys.
+- `Audius` tracks omit unverified bitrates (`bitrateKbps == null`) and disable offline downloads (`supportsOfflineDownloads = false`); `Radio Browser` disables on-demand full-track downloads (`supportsFullTrackPlayback = false`).
+- `JamendoCatalogProvider` requires a free/commercial developer `JAMENDO_CLIENT_ID` at build time and supports offline downloads for Creative Commons licensed assets.
 - **Spotify, Apple Music, Tidal, and Qobuz** are **not** bundled with unlocked catalogs because their terms of service require formal commercial partner agreements, client OAuth keys, and paid user subscriptions.
 
 ## 4. iOS Platform Status

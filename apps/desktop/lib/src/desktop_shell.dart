@@ -889,6 +889,8 @@ Future<void> _showFullscreenLyricsEditor(
   BuildContext context,
   SoundBloomShellController controller,
 ) async {
+  final trackId = controller.currentTrack?.id;
+  if (trackId == null) return;
   final textCtrl = TextEditingController(text: controller.currentLyricsRaw);
   try {
     final result = await showDialog<String>(
@@ -903,8 +905,10 @@ Future<void> _showFullscreenLyricsEditor(
             children: [
               TextButton.icon(
                 onPressed: () async {
-                  final imported = await controller.pickAndImportLyricsFile();
-                  if (imported != null && imported.isNotEmpty) {
+                  final imported = await controller.pickAndImportLyricsFile(
+                    applyToCurrent: false,
+                  );
+                  if (ctx.mounted && imported != null && imported.isNotEmpty) {
                     textCtrl.text = imported;
                   }
                 },
@@ -936,8 +940,8 @@ Future<void> _showFullscreenLyricsEditor(
         ],
       ),
     );
-    if (result != null) {
-      controller.saveManualLyrics(result);
+    if (result != null && controller.currentTrack?.id == trackId) {
+      controller.saveManualLyrics(result, expectedTrackId: trackId);
     }
   } finally {
     textCtrl.dispose();
@@ -948,6 +952,8 @@ Future<void> _showFullscreenTimingDialog(
   BuildContext context,
   SoundBloomShellController controller,
 ) async {
+  final trackId = controller.currentTrack?.id;
+  if (trackId == null) return;
   var offsetMs = controller.lyricManualOffset.inMilliseconds.toDouble();
   await showDialog<void>(
     context: context,
@@ -965,8 +971,10 @@ Future<void> _showFullscreenTimingDialog(
               divisions: 200,
               onChanged: (v) {
                 setState(() => offsetMs = v);
+                if (controller.currentTrack?.id != trackId) return;
                 controller.setLyricTimingOffset(
                   Duration(milliseconds: v.round()),
+                  expectedTrackId: trackId,
                 );
               },
             ),
@@ -1306,8 +1314,7 @@ class _GlobalSearchViewState extends State<_GlobalSearchView> {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (remoteItems[i].providerId != 'radio_browser' &&
-                            remoteItems[i].duration > Duration.zero)
+                        if (widget.controller.canDownloadOffline(remoteItems[i]))
                           IconButton(
                             tooltip: 'Download for offline listening',
                             onPressed: () => widget.controller

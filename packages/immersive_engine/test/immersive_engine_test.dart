@@ -128,4 +128,36 @@ void main() {
       );
     }
   });
+
+  test('LyricsParser rejects oversized >512KB and DOCTYPE/ENTITY TTML payloads', () {
+    final huge = 'line\n' * ((512 * 1024 ~/ 5) + 16);
+    final hugeParsed = LyricsParser.parseAuto(huge);
+    expect(hugeParsed.lines, isEmpty);
+    expect(hugeParsed.precision, LyricSyncPrecision.unsynced);
+
+    const xxePayload = '''
+<!DOCTYPE tt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<tt><body><div><p begin="00:01.00">&xxe;</p></div></body></tt>
+''';
+    final xxeParsed = LyricsParser.parseAuto(xxePayload);
+    expect(xxeParsed.lines, isEmpty);
+    expect(xxeParsed.precision, LyricSyncPrecision.unsynced);
+  });
+
+  test('LrclibLyricsClient blocks loopback hosts and honors isCancelled', () async {
+    final blockedClient = LrclibLyricsClient(baseUrl: 'http://127.0.0.1:8080');
+    final blockedResult = await blockedClient.fetchLyrics(
+      title: 'Test Track',
+      artist: 'Test Artist',
+    );
+    expect(blockedResult, isNull);
+
+    final client = LrclibLyricsClient();
+    final result = await client.fetchLyrics(
+      title: 'Test Track',
+      artist: 'Test Artist',
+      isCancelled: () => true,
+    );
+    expect(result, isNull);
+  });
 }

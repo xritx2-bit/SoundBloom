@@ -99,20 +99,21 @@ jobs:
             $env:Path += ";$env:ChocolateyInstall\bin"
           }
           New-Item -ItemType Directory -Force test-media | Out-Null
-          function New-Fixture($name, $rate, $codec, $extra) {
-            & ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=${rate}:duration=1" -metadata "title=HiRes Sine 96k" -metadata "artist=SoundBloom Test" -c:a $codec @extra "test-media/$name"
+          function New-Fixture($name, $rate, $codec, $title, $extra) {
+            & ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=${rate}:duration=1" -metadata "title=$title" -metadata "artist=SoundBloom Test" -c:a $codec @extra "test-media/$name"
             if ($LASTEXITCODE -ne 0) { throw "Fixture generation failed: $name" }
           }
-          New-Fixture 'test_96k_24bit.flac' 96000 'flac' @('-sample_fmt','s32','-bits_per_raw_sample','24')
-          New-Fixture 'test_48k_24bit.wav' 48000 'pcm_s24le' @()
-          New-Fixture 'test_320k.mp3' 44100 'libmp3lame' @('-b:a','320k')
-          New-Fixture 'test_alac.m4a' 44100 'alac' @()
-          foreach ($i in 1..5) { New-Fixture "fixture_$i.wav" 44100 'pcm_s16le' @() }
+          New-Fixture 'test_96k_24bit.flac' 96000 'flac' 'HiRes Sine 96k' @('-sample_fmt','s32','-bits_per_raw_sample','24')
+          New-Fixture 'test_44k_16bit.flac' 44100 'flac' 'Pure Sine 44.1k' @('-sample_fmt','s16')
+          New-Fixture 'test_48k_24bit.wav' 48000 'pcm_s24le' 'WAV Studio 48k' @()
+          New-Fixture 'test_320k.mp3' 44100 'libmp3lame' 'MP3 Reference' @('-b:a','320k')
+          New-Fixture 'test_alac.m4a' 44100 'alac' 'ALAC Reference' @()
+          foreach ($i in 1..4) { New-Fixture "fixture_$i.wav" 44100 'pcm_s16le' "Fixture $i" @() }
       - name: Run Dart/Flutter security suites & static analysis
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($pkg in @('packages/app_core', 'packages/local_storage', 'packages/music_library', 'packages/music_providers', 'packages/discovery_engine', 'packages/playback_state')) {
+          foreach ($pkg in @('packages/app_core', 'packages/audio_output', 'packages/discovery_engine', 'packages/dsp_engine', 'packages/local_storage', 'packages/music_library', 'packages/music_providers', 'packages/platform_adapters', 'packages/playback_clock', 'packages/playback_state')) {
             Push-Location $pkg
             try {
               dart test -j 1
@@ -121,7 +122,14 @@ jobs:
               Pop-Location
             }
           }
-          foreach ($fpkg in @('packages/theme_studio', 'apps/desktop', 'apps/mobile')) {
+          Push-Location packages/audio_engine
+          try {
+            dart test -j 1 test/audio_engine_test.dart test/background_playback_audio_test.dart
+            if ($LASTEXITCODE -ne 0) { throw 'dart test failed for packages/audio_engine' }
+          } finally {
+            Pop-Location
+          }
+          foreach ($fpkg in @('packages/design_system', 'packages/immersive_engine', 'packages/audio_studio', 'packages/theme_studio', 'apps/desktop', 'apps/mobile')) {
             Push-Location $fpkg
             try {
               flutter test -j 1
@@ -130,5 +138,5 @@ jobs:
               Pop-Location
             }
           }
-          dart analyze packages/app_core packages/audio_engine packages/local_storage packages/music_library packages/music_providers packages/discovery_engine packages/theme_studio packages/playback_state apps/desktop apps/mobile
+          dart analyze packages/app_core packages/audio_engine packages/audio_output packages/audio_studio packages/design_system packages/discovery_engine packages/dsp_engine packages/immersive_engine packages/local_storage packages/music_library packages/music_providers packages/platform_adapters packages/playback_clock packages/playback_state packages/theme_studio apps/desktop apps/mobile
           if ($LASTEXITCODE -ne 0) { throw 'dart analyze failed' }

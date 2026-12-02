@@ -30,6 +30,16 @@ class WorkshopObjectStorage:
     def uses_supabase(self) -> bool:
         return bool(self.supabase_url and self.supabase_key and self.bucket)
 
+    def _ensure_cloud_storage_in_serverless(self) -> None:
+        is_serverless = os.environ.get("VERCEL", "").strip() == "1" or (
+            os.environ.get("SOUNDBLOOM_STRICT_CLOUD", "").strip() == "1"
+        )
+        is_prod = os.environ.get("SOUNDBLOOM_ENV", "").strip().lower() == "production"
+        if is_serverless and is_prod and not self.uses_supabase:
+            raise RuntimeError(
+                "Vercel/cloud production requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET."
+            )
+
     def put_theme(self, theme_id: str, theme_json: str, expected_sha256: str) -> str:
         if not _SAFE_ID_RE.match(theme_id):
             raise ValueError("Invalid theme_id for object storage key.")
@@ -41,6 +51,7 @@ class WorkshopObjectStorage:
             raise ValueError("Theme payload SHA-256 mismatch.")
 
         object_key = f"themes/{theme_id}.sbtheme"
+        self._ensure_cloud_storage_in_serverless()
         if self.uses_supabase:
             if not self.supabase_url.startswith("https://"):
                 raise RuntimeError("SUPABASE_URL must use https://")
@@ -66,6 +77,7 @@ class WorkshopObjectStorage:
         if not _SAFE_ID_RE.match(theme_id):
             return None
         object_key = f"themes/{theme_id}.sbtheme"
+        self._ensure_cloud_storage_in_serverless()
         if self.uses_supabase:
             url = f"{self.supabase_url}/storage/v1/object/{self.bucket}/{object_key}"
             headers = {
@@ -93,6 +105,7 @@ class WorkshopObjectStorage:
         if not _SAFE_ID_RE.match(theme_id):
             return
         object_key = f"themes/{theme_id}.sbtheme"
+        self._ensure_cloud_storage_in_serverless()
         if self.uses_supabase:
             url = f"{self.supabase_url}/storage/v1/object/{self.bucket}/{object_key}"
             headers = {

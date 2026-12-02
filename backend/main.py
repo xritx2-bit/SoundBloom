@@ -364,6 +364,13 @@ def db_session(
     refresh_hash: str | None = None,
 ) -> Iterator[Any]:
     db_url = os.environ.get("SOUNDBLOOM_DATABASE_URL", DATABASE_URL).strip()
+    is_serverless = os.environ.get("VERCEL", "").strip() == "1" or (
+        os.environ.get("SOUNDBLOOM_STRICT_CLOUD", "").strip() == "1"
+    )
+    if ENV == "production" and is_serverless and not db_url.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError(
+            "Serverless production requires SOUNDBLOOM_DATABASE_URL (PostgreSQL/Supabase)."
+        )
     if db_url.startswith(("postgresql://", "postgres://")):
         sslmode = os.environ.get("SOUNDBLOOM_PG_SSLMODE", "require")
         pg = _open_pg_connection(db_url, sslmode=sslmode)

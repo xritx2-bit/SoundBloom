@@ -428,6 +428,11 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
 
   Future<void> _updateDspConfig(DspChainConfig config) async {
     setState(() => _dspConfig = config);
+    if (!widget.inMemoryStorage) {
+      try {
+        _db.setSetting('dsp_config_json', jsonEncode(config.toJson()));
+      } catch (_) {}
+    }
     if (Platform.isAndroid && !widget.inMemoryStorage) {
       final bandGains = config.bands.map((b) => b.enabled ? b.gainDb : 0.0).toList();
       await _audioChannel.invokeMethod('setEqualizer', <String, Object?>{
@@ -487,6 +492,36 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     if (draftRaw != null && draftRaw.trim().isNotEmpty) {
       _themeDraft = SoundBloomThemeConfig.parseOrDefault(draftRaw);
     }
+
+    final dspRaw = _db.getSetting('dsp_config_json');
+    if (dspRaw != null && dspRaw.trim().isNotEmpty) {
+      try {
+        _dspConfig = DspChainConfig.fromJson(
+          jsonDecode(dspRaw) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+
+    final customEqRaw = _db.getSetting('custom_eq_profiles_json');
+    if (customEqRaw != null && customEqRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(customEqRaw) as List<dynamic>;
+        for (final item in decoded.whereType<Map<String, dynamic>>()) {
+          final id = '${item['id'] ?? ''}';
+          final name = '${item['name'] ?? ''}';
+          final cfgMap = item['config'] as Map<String, dynamic>?;
+          if (id.isEmpty || name.isEmpty || cfgMap == null) continue;
+          _customProfiles.add(
+            EqProfile(
+              id: id,
+              name: name,
+              deviceType: '${item['deviceType'] ?? 'Custom'}',
+              config: DspChainConfig.fromJson(cfgMap),
+            ),
+          );
+        }
+      } catch (_) {}
+    }
   }
 
   void _persistAppearance() {
@@ -503,6 +538,25 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
           .map((t) => t.toJson())
           .toList(growable: false);
       _db.setSetting('saved_custom_themes', jsonEncode(customOnly));
+    } catch (_) {}
+  }
+
+  void _persistCustomProfiles() {
+    if (widget.inMemoryStorage) return;
+    try {
+      final encoded = jsonEncode(
+        _customProfiles
+            .map(
+              (p) => <String, dynamic>{
+                'id': p.id,
+                'name': p.name,
+                'deviceType': p.deviceType,
+                'config': p.config.toJson(),
+              },
+            )
+            .toList(growable: false),
+      );
+      _db.setSetting('custom_eq_profiles_json', encoded);
     } catch (_) {}
   }
 
@@ -635,7 +689,11 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     }
   }
 
-  Future<bool> _fetchRemoteLyricsForTrack(Track track, int seq) async {
+  Future<bool> _fetchRemoteLyricsForTrack(
+    Track track,
+    int seq, {
+    bool forceRefresh = false,
+  }) async {
     if (mounted) setState(() => _lyricsLoading = true);
     try {
       final fetched = await _lyricsLookup.fetchLyrics(
@@ -643,6 +701,7 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
         artist: track.artist,
         album: track.album,
         duration: track.duration,
+        forceRefresh: forceRefresh,
         isCancelled: () => !mounted || seq != _lyricsRequestSeq,
       );
       if (seq != _lyricsRequestSeq || !mounted || _queue.currentTrack?.id != track.id) {
@@ -668,7 +727,20 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     if (track == null || track.providerId == 'radio_browser') return;
     if (_db.getTrackLyrics(track.id)?.isManual == true) return;
     final seq = ++_lyricsRequestSeq;
-    await _fetchRemoteLyricsForTrack(track, seq);
+    final found =
+        await _fetchRemoteLyricsForTrack(track, seq, forceRefresh: true);
+    if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) {
+      return;
+    }
+    if (found && _currentLyrics.lines.isNotEmpty) {
+      _db.saveTrackLyrics(
+        trackId: track.id,
+        rawText: _currentLyricsRaw,
+        timingOffsetMs: _lyricManualOffset.inMilliseconds,
+        isManual: false,
+        sourceLabel: 'LRCLIB',
+      );
+    }
   }
 
   Future<void> _findLyricsOnline() async {
@@ -676,7 +748,8 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
     if (track == null || track.providerId == 'radio_browser') return;
     if (_db.getTrackLyrics(track.id)?.isManual == true) return;
     final seq = ++_lyricsRequestSeq;
-    final found = await _fetchRemoteLyricsForTrack(track, seq);
+    final found =
+        await _fetchRemoteLyricsForTrack(track, seq, forceRefresh: true);
     if (!mounted || seq != _lyricsRequestSeq || _queue.currentTrack?.id != track.id) return;
     if (found && _currentLyrics.lines.isNotEmpty) {
       _db.saveTrackLyrics(
@@ -1213,8 +1286,10 @@ class _SoundBloomMobileAppState extends State<SoundBloomMobileApp>
                               onDisableBitPerfect: () {},
                               onConfigChanged: (c) => unawaited(_updateDspConfig(c)),
                               customProfiles: _customProfiles,
-                              onSaveProfile: (p) =>
-                                  setState(() => _customProfiles.add(p)),
+                              onSaveProfile: (p) {
+                                setState(() => _customProfiles.add(p));
+                                _persistCustomProfiles();
+                              },
                               sampleRateHz: current?.format.sampleRateHz ?? 48000,
                             ),
                           ),
