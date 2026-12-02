@@ -79,4 +79,48 @@ void main() {
     expect(jamRes.tracks, isEmpty);
     expect(jamRes.error, isNotNull);
   });
+
+  test('Provider capability flags and Internet Archive rights checks remain honest', () {
+    final radio = RadioBrowserProvider();
+    expect(radio.capabilities.supportsLiveRadio, isTrue);
+    expect(radio.capabilities.supportsFullTrackPlayback, isFalse);
+    expect(radio.capabilities.supportsLosslessStreaming, isFalse);
+    expect(radio.capabilities.supportsSeeking, isFalse);
+    expect(radio.capabilities.supportsOfflineDownloads, isFalse);
+
+    final audius = AudiusCatalogProvider();
+    expect(audius.capabilities.supportsFullTrackPlayback, isTrue);
+    expect(audius.capabilities.supportsLosslessStreaming, isFalse);
+    expect(audius.capabilities.supportsAudioAnalysis, isFalse);
+
+    expect(
+      InternetArchiveCatalogProvider.isOpenLicenseDoc({
+        'identifier': 'open-concert',
+        'collection': ['etree', 'audio'],
+      }),
+      isTrue,
+    );
+    expect(
+      InternetArchiveCatalogProvider.isOpenLicenseDoc({
+        'identifier': 'cc-track',
+        'licenseurl': 'https://creativecommons.org/licenses/by/4.0/',
+      }),
+      isTrue,
+    );
+    expect(
+      InternetArchiveCatalogProvider.isOpenLicenseDoc({
+        'identifier': 'restricted-album',
+        'access-restricted-item': 'true',
+        'licenseurl': 'https://creativecommons.org/licenses/by/4.0/',
+      }),
+      isFalse,
+    );
+    expect(
+      InternetArchiveCatalogProvider.isOpenLicenseDoc({
+        'identifier': 'unlicensed-upload',
+        'collection': ['audio'],
+      }),
+      isFalse,
+    );
+  });
 }

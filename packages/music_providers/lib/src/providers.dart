@@ -216,10 +216,11 @@ class RadioBrowserProvider implements MusicCatalogProvider {
         providerId: 'radio_browser',
         displayName: 'Global Internet Radio',
         supportsSearch: true,
-        supportsFullTrackPlayback: true,
+        supportsFullTrackPlayback: false,
+        supportsLiveRadio: true,
         supportsMetadata: true,
         supportsArtwork: true,
-        supportsLosslessStreaming: true,
+        supportsLosslessStreaming: false,
       );
 
   @override
@@ -267,6 +268,7 @@ class RadioBrowserProvider implements MusicCatalogProvider {
             );
             final codec = '${st['codec'] ?? 'MP3'}'.toUpperCase();
             final lossless = codec.contains('FLAC');
+            final rawBitrate = (st['bitrate'] as num?)?.toInt();
             return Track(
               id: 'radio:${st['stationuuid']}',
               providerId: capabilities.providerId,
@@ -278,7 +280,7 @@ class RadioBrowserProvider implements MusicCatalogProvider {
               format: AudioFormat(
                 codec: codec.isEmpty ? 'STREAM' : codec,
                 isLossless: lossless,
-                bitrateKbps: (st['bitrate'] as num?)?.toInt(),
+                bitrateKbps: rawBitrate != null && rawBitrate > 0 ? rawBitrate : null,
               ),
               sourceUri: safeStream,
               artworkUri: safeArtwork,
@@ -320,7 +322,6 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
         supportsArtwork: true,
         supportsArtistAndAlbumInfo: true,
         supportsSeeking: true,
-        supportsAudioAnalysis: true,
       );
 
   @override
@@ -378,7 +379,6 @@ class AudiusCatalogProvider implements MusicCatalogProvider {
           format: const AudioFormat(
             codec: 'MP3',
             isLossless: false,
-            bitrateKbps: 320,
           ),
           sourceUri: '$base/v1/tracks/$rawId/stream?app_name=$appName',
           artworkUri: safeArt,
@@ -415,8 +415,48 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
         supportsMetadata: true,
         supportsArtwork: true,
         supportsSeeking: true,
+        supportsOfflineDownloads: true,
         supportsLosslessStreaming: true,
       );
+
+  /// Verifies that an Internet Archive search document has clear Creative Commons,
+  /// Public Domain, or open live-music redistribution rights and is not access-restricted.
+  static bool isOpenLicenseDoc(Map<String, dynamic> doc) {
+    final restricted = '${doc['access-restricted-item'] ?? ''}'.toLowerCase().trim();
+    if (restricted == 'true' || restricted == '1') return false;
+
+    final rawCollections = doc['collection'];
+    final collections = rawCollections is List
+        ? rawCollections.map((e) => '$e'.toLowerCase()).join(' ')
+        : '${rawCollections ?? ''}'.toLowerCase();
+    for (final blocked in const [
+      'inlibrary',
+      'printdisabled',
+      'stream_only',
+      'lending',
+    ]) {
+      if (collections.contains(blocked)) return false;
+    }
+
+    final licenseUrl = '${doc['licenseurl'] ?? ''}'.toLowerCase().trim();
+    final rights = '${doc['rights'] ?? ''}'.toLowerCase().trim();
+    if (licenseUrl.contains('creativecommons.org') ||
+        licenseUrl.contains('publicdomain')) {
+      return true;
+    }
+    if (rights.contains('creative commons') ||
+        rights.contains('public domain') ||
+        rights.contains('cc0') ||
+        rights.contains('cc-by') ||
+        rights.contains('no known copyright')) {
+      return true;
+    }
+    if (collections.contains('etree') ||
+        collections.contains('librivoxaudio')) {
+      return true;
+    }
+    return false;
+  }
 
   @override
   Future<ProviderSearchResults> search(String query, {int limit = 10}) async {
@@ -427,7 +467,8 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
     final escaped = query.trim().replaceAll('"', '');
     final searchUrl =
         '$baseUrl/advancedsearch.php?q=mediatype:(audio)+AND+title:("${Uri.encodeQueryComponent(escaped)}")'
-        '&fl[]=identifier,title,creator,downloads&rows=$safeLimit&output=json';
+        '&fl[]=identifier,title,creator,downloads,licenseurl,rights,collection,access-restricted-item'
+        '&rows=$safeLimit&output=json';
     return _fetchItems(searchUrl);
   }
 
@@ -436,7 +477,9 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
     final safeLimit = limit.clamp(1, 20);
     final url =
         '$baseUrl/advancedsearch.php?q=collection:(etree)+AND+mediatype:(audio)'
-        '&sort[]=downloads+desc&fl[]=identifier,title,creator,downloads&rows=$safeLimit&output=json';
+        '&sort[]=downloads+desc'
+        '&fl[]=identifier,title,creator,downloads,licenseurl,rights,collection,access-restricted-item'
+        '&rows=$safeLimit&output=json';
     final res = await _fetchItems(url);
     return res.tracks;
   }
@@ -460,7 +503,10 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
           const <dynamic>[];
 
       final tracks = <Track>[];
-      for (final doc in docs.whereType<Map<String, dynamic>>().take(6)) {
+      for (final doc in docs
+          .whereType<Map<String, dynamic>>()
+          .where(isOpenLicenseDoc)
+          .take(6)) {
         final id = '${doc['identifier'] ?? ''}'
             .replaceAll(RegExp(r'[^a-zA-Z0-9_\-.]'), '');
         if (id.isEmpty) continue;
@@ -502,6 +548,8 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
       Map<String, dynamic>? bestFlac;
       Map<String, dynamic>? bestMp3;
       for (final f in files.whereType<Map<String, dynamic>>()) {
+        final isPrivate = '${f['private'] ?? ''}'.toLowerCase().trim() == 'true';
+        if (isPrivate) continue;
         final fmt = '${f['format'] ?? ''}'.toLowerCase();
         final name = '${f['name'] ?? ''}';
         if (name.isEmpty) continue;
@@ -526,6 +574,7 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
 
       final isFlac = bestFlac != null;
       final durSec = double.tryParse('${chosen['length'] ?? '0'}') ?? 0.0;
+      final parsedBitrate = int.tryParse('${chosen['bitrate'] ?? ''}');
       return Track(
         id: 'archive:$identifier:$fileName',
         providerId: capabilities.providerId,
@@ -536,8 +585,8 @@ class InternetArchiveCatalogProvider implements MusicCatalogProvider {
         format: AudioFormat(
           codec: isFlac ? 'FLAC' : 'MP3',
           isLossless: isFlac,
-          sampleRateHz: isFlac ? 44100 : null,
-          bitDepth: isFlac ? 16 : null,
+          bitrateKbps:
+              parsedBitrate != null && parsedBitrate > 0 ? parsedBitrate : null,
         ),
         sourceUri: streamUri,
         artworkUri: '$baseUrl/services/img/$identifier',
@@ -568,6 +617,7 @@ class JamendoCatalogProvider implements MusicCatalogProvider {
         supportsMetadata: true,
         supportsArtwork: true,
         supportsSeeking: true,
+        supportsOfflineDownloads: true,
         supportsLosslessStreaming: true,
       );
 
@@ -628,7 +678,6 @@ class JamendoCatalogProvider implements MusicCatalogProvider {
           format: AudioFormat(
             codec: isFlac ? 'FLAC' : 'MP3',
             isLossless: isFlac,
-            bitrateKbps: isFlac ? null : 320,
           ),
           sourceUri: audio,
           artworkUri: art,

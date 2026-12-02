@@ -93,4 +93,28 @@ class DspChainConfig {
       bands: bands ?? this.bands,
     );
   }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'bypass': bypass,
+        'preampDb': preampDb,
+        'balance': balance,
+        'crossfeedEnabled': crossfeedEnabled,
+        'limiterEnabled': limiterEnabled,
+        'bands': bands.map((b) => b.toJson()).toList(growable: false),
+      };
+
+  factory DspChainConfig.fromJson(Map<String, dynamic> json) {
+    final rawBands = (json['bands'] as List<dynamic>?) ?? const <dynamic>[];
+    return DspChainConfig(
+      bypass: json['bypass'] == true,
+      preampDb: ((json['preampDb'] as num?)?.toDouble() ?? 0.0).clamp(-24.0, 12.0),
+      balance: ((json['balance'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0),
+      crossfeedEnabled: json['crossfeedEnabled'] == true,
+      limiterEnabled: json['limiterEnabled'] != false,
+      bands: rawBands
+          .whereType<Map<String, dynamic>>()
+          .map(EqBand.fromJson)
+          .toList(growable: false),
+    );
+  }
 }

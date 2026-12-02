@@ -362,6 +362,8 @@ Future<void> _showManualLyricsDialog(
   BuildContext context,
   SoundBloomShellController controller,
 ) async {
+  final trackId = controller.currentTrack?.id;
+  if (trackId == null) return;
   final textCtrl = TextEditingController(text: controller.currentLyricsRaw);
   try {
     final result = await showDialog<String>(
@@ -376,8 +378,10 @@ Future<void> _showManualLyricsDialog(
             children: [
               TextButton.icon(
                 onPressed: () async {
-                  final imported = await controller.pickAndImportLyricsFile();
-                  if (imported != null && imported.isNotEmpty) {
+                  final imported = await controller.pickAndImportLyricsFile(
+                    applyToCurrent: false,
+                  );
+                  if (ctx.mounted && imported != null && imported.isNotEmpty) {
                     textCtrl.text = imported;
                   }
                 },
@@ -409,8 +413,8 @@ Future<void> _showManualLyricsDialog(
         ],
       ),
     );
-    if (result != null) {
-      controller.saveManualLyrics(result);
+    if (result != null && controller.currentTrack?.id == trackId) {
+      controller.saveManualLyrics(result, expectedTrackId: trackId);
     }
   } finally {
     textCtrl.dispose();
@@ -421,6 +425,8 @@ Future<void> _showTimingOffsetDialog(
   BuildContext context,
   SoundBloomShellController controller,
 ) async {
+  final trackId = controller.currentTrack?.id;
+  if (trackId == null) return;
   var offsetMs = controller.lyricManualOffset.inMilliseconds.toDouble();
   await showDialog<void>(
     context: context,
@@ -441,15 +447,21 @@ Future<void> _showTimingOffsetDialog(
               divisions: 200,
               onChanged: (v) {
                 setState(() => offsetMs = v);
+                if (controller.currentTrack?.id != trackId) return;
                 controller.setLyricTimingOffset(
                   Duration(milliseconds: v.round()),
+                  expectedTrackId: trackId,
                 );
               },
             ),
             TextButton(
               onPressed: () {
                 setState(() => offsetMs = 0);
-                controller.setLyricTimingOffset(Duration.zero);
+                if (controller.currentTrack?.id != trackId) return;
+                controller.setLyricTimingOffset(
+                  Duration.zero,
+                  expectedTrackId: trackId,
+                );
               },
               child: const Text('Reset to 0.00s'),
             ),

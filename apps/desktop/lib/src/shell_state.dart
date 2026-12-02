@@ -57,7 +57,9 @@ class SoundBloomShellController extends ChangeNotifier
     bool inMemoryStorage = false,
     PlatformBackgroundAdapter? backgroundAdapter,
     List<String> initialAudioPaths = const <String>[],
-  }) : _inMemoryStorage = inMemoryStorage {
+    LrclibLyricsClient? lyricsLookup,
+  })  : _inMemoryStorage = inMemoryStorage,
+        _lyricsLookup = lyricsLookup ?? LrclibLyricsClient() {
     _database = inMemoryStorage
         ? SoundBloomDatabase.openInMemory()
         : SoundBloomDatabase.openFile(_defaultDatabasePath());
@@ -149,7 +151,7 @@ class SoundBloomShellController extends ChangeNotifier
   static const MethodChannel _bgChannel =
       MethodChannel('soundbloom/background');
   final bool _inMemoryStorage;
-  final LrclibLyricsClient _lyricsLookup = LrclibLyricsClient();
+  final LrclibLyricsClient _lyricsLookup;
 
   late final SoundBloomDatabase _database;
   late final AuthoritativePlaybackClock _clock;
@@ -570,6 +572,7 @@ class SoundBloomShellController extends ChangeNotifier
 
   void selectOutputDevice(String? deviceId) {
     _audioEngine.selectOutputDevice(deviceId);
+    _dspConfig = _audioEngine.dspConfig;
     notifyListeners();
   }
 
@@ -581,12 +584,30 @@ class SoundBloomShellController extends ChangeNotifier
   void updateDspConfig(DspChainConfig config) {
     _dspConfig = config;
     _audioEngine.updateDspConfig(config);
+    if (!_inMemoryStorage) {
+      try {
+        _database.setSetting('dsp_config_json', jsonEncode(config.toJson()));
+      } catch (_) {}
+    }
     notifyListeners();
   }
 
   void saveCustomEqProfile(EqProfile profile) {
     _customEqProfiles.removeWhere((p) => p.id == profile.id);
     _customEqProfiles.add(profile);
+    if (!_inMemoryStorage) {
+      try {
+        final serialized = _customEqProfiles
+            .map((p) => <String, Object?>{
+                  'id': p.id,
+                  'name': p.name,
+                  'deviceType': p.deviceType,
+                  'config': p.config.toJson(),
+                })
+            .toList(growable: false);
+        _database.setSetting('custom_eq_profiles_json', jsonEncode(serialized));
+      } catch (_) {}
+    }
     notifyListeners();
   }
 
@@ -595,6 +616,37 @@ class SoundBloomShellController extends ChangeNotifier
     _followedCreatorIds = _database.getFollowedCreatorIds();
     _matchSystemAppearance =
         _database.getSetting('match_system_appearance') == 'true';
+
+    final dspRaw = _database.getSetting('dsp_config_json');
+    if (dspRaw != null && dspRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(dspRaw) as Map<String, dynamic>;
+        final restoredDsp = DspChainConfig.fromJson(decoded);
+        _dspConfig = restoredDsp;
+        _audioEngine.updateDspConfig(restoredDsp);
+      } catch (_) {}
+    }
+
+    final customEqRaw = _database.getSetting('custom_eq_profiles_json');
+    if (customEqRaw != null && customEqRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(customEqRaw) as List<dynamic>;
+        for (final item in decoded.whereType<Map<String, dynamic>>()) {
+          final id = '${item['id'] ?? ''}';
+          final name = '${item['name'] ?? ''}';
+          final cfgMap = item['config'] as Map<String, dynamic>?;
+          if (id.isEmpty || name.isEmpty || cfgMap == null) continue;
+          _customEqProfiles.add(
+            EqProfile(
+              id: id,
+              name: name,
+              deviceType: '${item['deviceType'] ?? 'Custom'}',
+              config: DspChainConfig.fromJson(cfgMap),
+            ),
+          );
+        }
+      } catch (_) {}
+    }
 
     final customThemesRaw = _database.getSetting('saved_custom_themes');
     if (customThemesRaw != null && customThemesRaw.trim().isNotEmpty) {
@@ -768,48 +820,29 @@ class SoundBloomShellController extends ChangeNotifier
       return;
     }
 
-    // 1) Stored manual or previously fetched lyrics in SQLite.
+    // 1) Manually imported or edited lyrics take highest priority.
     final stored = _database.getTrackLyrics(track.id);
-    if (stored != null && stored.rawText.trim().isNotEmpty) {
+    if (stored != null && stored.isManual && stored.rawText.trim().isNotEmpty) {
       _setParsedLyrics(
         stored.rawText,
-        isManual: stored.isManual,
+        isManual: true,
         offset: Duration(milliseconds: stored.timingOffsetMs),
       );
       return;
     }
 
-    // 2) Local sidecar .lrc / .ttml / .txt next to file.
-    final uri = track.sourceUri;
-    if (uri != null && uri.isNotEmpty) {
-      final stem = p.withoutExtension(uri);
-      for (final ext in const ['.lrc', '.ttml', '.txt']) {
-        final f = File('$stem$ext');
-        if (f.existsSync()) {
-          try {
-            final content = f.readAsStringSync();
-            if (content.trim().isNotEmpty) {
-              _setParsedLyrics(content, isManual: false);
-              return;
-            }
-          } catch (_) {}
-        }
-      }
-
-      // 3) Embedded audio metadata tags & online LRCLIB lookup run asynchronously.
-      _setParsedLyrics('', isManual: false);
-      unawaited(_loadAsyncLyricsForTrack(track, seq));
-      return;
-    }
-
     _setParsedLyrics('', isManual: false);
-    if (!_inMemoryStorage && track.providerId != 'radio_browser') {
-      unawaited(_fetchRemoteLyricsForTrack(track, seq));
-    }
+    unawaited(_loadAsyncLyricsForTrack(track, seq, cachedFallback: stored));
   }
 
-  Future<void> _loadAsyncLyricsForTrack(Track track, int seq) async {
+  Future<void> _loadAsyncLyricsForTrack(
+    Track track,
+    int seq, {
+    StoredTrackLyrics? cachedFallback,
+  }) async {
     final uri = track.sourceUri;
+
+    // 2) Embedded audio metadata tags (ID3v2 USLT / Vorbis LYRICS / MP4 ©lyr).
     if (uri != null && isTrackLocal(track) && File(uri).existsSync()) {
       try {
         final parsedMeta = await AudioMetadataParser.parseFile(uri);
@@ -827,12 +860,79 @@ class SoundBloomShellController extends ChangeNotifier
       } catch (_) {}
     }
 
-    if (!_inMemoryStorage && track.providerId != 'radio_browser') {
-      await _fetchRemoteLyricsForTrack(track, seq);
+    if (seq != _lyricsRequestSeq || _disposed || currentTrack?.id != track.id) {
+      return;
+    }
+
+    // 3) Local sidecar .lrc / .ttml / .txt next to local audio file.
+    if (uri != null &&
+        uri.isNotEmpty &&
+        isTrackLocal(track) &&
+        !uri.startsWith('http')) {
+      final stem = p.withoutExtension(uri);
+      for (final ext in const ['.lrc', '.ttml', '.txt']) {
+        final f = File('$stem$ext');
+        if (f.existsSync()) {
+          try {
+            if (await f.length() > 512 * 1024) continue;
+            final content = await f.readAsString();
+            if (seq != _lyricsRequestSeq ||
+                _disposed ||
+                currentTrack?.id != track.id) {
+              return;
+            }
+            if (content.trim().isNotEmpty) {
+              _setParsedLyrics(content, isManual: false);
+              notifyListeners();
+              return;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (seq != _lyricsRequestSeq || _disposed || currentTrack?.id != track.id) {
+      return;
+    }
+
+    // 4) Valid cached non-manual lyrics in SQLite.
+    if (cachedFallback != null && cachedFallback.rawText.trim().isNotEmpty) {
+      _setParsedLyrics(
+        cachedFallback.rawText,
+        isManual: false,
+        offset: Duration(milliseconds: cachedFallback.timingOffsetMs),
+      );
+      notifyListeners();
+      return;
+    }
+
+    // 5) Automatic online lookup (skip live radio and test-only custom URLs if desired).
+    if (track.providerId != 'radio_browser' &&
+        (!_inMemoryStorage ||
+            _lyricsLookup.baseUrl != 'https://lrclib.net')) {
+      final found = await _fetchRemoteLyricsForTrack(track, seq);
+      if (found &&
+          !_disposed &&
+          seq == _lyricsRequestSeq &&
+          currentTrack?.id == track.id &&
+          _currentLyrics.lines.isNotEmpty &&
+          _database.getTrackLyrics(track.id)?.isManual != true) {
+        _database.saveTrackLyrics(
+          trackId: track.id,
+          rawText: _currentLyricsRaw,
+          timingOffsetMs: _lyricManualOffset.inMilliseconds,
+          isManual: false,
+          sourceLabel: 'LRCLIB',
+        );
+      }
     }
   }
 
-  Future<void> _fetchRemoteLyricsForTrack(Track track, int seq) async {
+  Future<bool> _fetchRemoteLyricsForTrack(
+    Track track,
+    int seq, {
+    bool forceRefresh = false,
+  }) async {
     _lyricsLoading = true;
     notifyListeners();
     try {
@@ -841,16 +941,19 @@ class SoundBloomShellController extends ChangeNotifier
         artist: track.artist,
         album: track.album,
         duration: track.duration,
+        forceRefresh: forceRefresh,
         isCancelled: () => _disposed || seq != _lyricsRequestSeq,
       );
       if (seq != _lyricsRequestSeq || _disposed || currentTrack?.id != track.id) {
-        return;
+        return false;
       }
       if (fetched != null && fetched.lines.isNotEmpty) {
         _currentLyrics = fetched;
         _currentLyricsRaw = _reconstructRawLyrics(fetched);
         _currentLyricsIsManual = false;
+        return true;
       }
+      return false;
     } finally {
       if (seq == _lyricsRequestSeq && !_disposed) {
         _lyricsLoading = false;
@@ -879,16 +982,37 @@ class SoundBloomShellController extends ChangeNotifier
   Future<void> retryOnlineLyricsLookup() async {
     final track = currentTrack;
     if (track == null || track.providerId == 'radio_browser') return;
+    if (_database.getTrackLyrics(track.id)?.isManual == true) return;
     final seq = ++_lyricsRequestSeq;
-    await _fetchRemoteLyricsForTrack(track, seq);
+    final found =
+        await _fetchRemoteLyricsForTrack(track, seq, forceRefresh: true);
+    if (found &&
+        !_disposed &&
+        seq == _lyricsRequestSeq &&
+        currentTrack?.id == track.id &&
+        _currentLyrics.lines.isNotEmpty &&
+        _database.getTrackLyrics(track.id)?.isManual != true) {
+      _database.saveTrackLyrics(
+        trackId: track.id,
+        rawText: _currentLyricsRaw,
+        timingOffsetMs: _lyricManualOffset.inMilliseconds,
+        isManual: false,
+        sourceLabel: 'LRCLIB',
+      );
+    }
   }
 
   Future<bool> findLyricsOnlineForCurrentTrack() async {
     final track = currentTrack;
-    if (track == null) return false;
+    if (track == null || track.providerId == 'radio_browser') return false;
+    if (_database.getTrackLyrics(track.id)?.isManual == true) return false;
     final seq = ++_lyricsRequestSeq;
-    await _fetchRemoteLyricsForTrack(track, seq);
-    if (_currentLyrics.lines.isNotEmpty) {
+    final found =
+        await _fetchRemoteLyricsForTrack(track, seq, forceRefresh: true);
+    if (_disposed || seq != _lyricsRequestSeq || currentTrack?.id != track.id) {
+      return false;
+    }
+    if (found && _currentLyrics.lines.isNotEmpty) {
       _database.saveTrackLyrics(
         trackId: track.id,
         rawText: _currentLyricsRaw,
@@ -901,14 +1025,17 @@ class SoundBloomShellController extends ChangeNotifier
     return false;
   }
 
-  void saveManualLyrics(String rawText) {
+  void saveManualLyrics(String rawText, {String? expectedTrackId}) {
     final track = currentTrack;
     if (track == null) return;
+    if (expectedTrackId != null && track.id != expectedTrackId) return;
     final clean = rawText.replaceAll('\u0000', '').trim();
     if (clean.isEmpty) {
       removeCurrentTrackLyrics();
       return;
     }
+    ++_lyricsRequestSeq;
+    _lyricsLoading = false;
     _database.saveTrackLyrics(
       trackId: track.id,
       rawText: clean,
@@ -920,10 +1047,11 @@ class SoundBloomShellController extends ChangeNotifier
     notifyListeners();
   }
 
-  void setLyricTimingOffset(Duration offset) {
+  void setLyricTimingOffset(Duration offset, {String? expectedTrackId}) {
+    final track = currentTrack;
+    if (expectedTrackId != null && track?.id != expectedTrackId) return;
     final clampedMs = offset.inMilliseconds.clamp(-30000, 30000);
     _lyricManualOffset = Duration(milliseconds: clampedMs);
-    final track = currentTrack;
     if (track != null) {
       _database.updateTrackLyricsOffset(track.id, clampedMs);
     }
@@ -935,17 +1063,18 @@ class SoundBloomShellController extends ChangeNotifier
     if (track != null) {
       _database.deleteTrackLyrics(track.id);
     }
-    _setParsedLyrics('', isManual: false);
+    _loadSidecarLyricsForCurrentTrack();
     notifyListeners();
   }
 
-  Future<String?> pickAndImportLyricsFile() async {
+  Future<String?> pickAndImportLyricsFile({bool applyToCurrent = true}) async {
+    final trackId = currentTrack?.id;
     try {
       final path = await _bgChannel.invokeMethod<String>(
         'pickOpenFile',
         <String, Object?>{'mode': 'lyrics'},
       );
-      if (path == null || path.trim().isEmpty) return null;
+      if (path == null || path.trim().isEmpty || _disposed) return null;
       final file = File(path);
       if (!await file.exists()) return null;
       final bytes = await file.readAsBytes();
@@ -955,14 +1084,20 @@ class SoundBloomShellController extends ChangeNotifier
         return null;
       }
       final raw = utf8.decode(bytes, allowMalformed: false);
-      if (raw.trim().isNotEmpty) {
-        saveManualLyrics(raw);
+      if (applyToCurrent &&
+          !_disposed &&
+          raw.trim().isNotEmpty &&
+          trackId != null &&
+          currentTrack?.id == trackId) {
+        saveManualLyrics(raw, expectedTrackId: trackId);
       }
       return raw;
     } catch (e) {
-      _statusMessage =
-          'Unable to import lyrics file: ${PrivacySafeLogger.redact(e.toString())}';
-      notifyListeners();
+      if (!_disposed) {
+        _statusMessage =
+            'Unable to import lyrics file: ${PrivacySafeLogger.redact(e.toString())}';
+        notifyListeners();
+      }
       return null;
     }
   }
@@ -1461,6 +1596,19 @@ class SoundBloomShellController extends ChangeNotifier
     }
   }
 
+  bool canDownloadOffline(Track track) {
+    if (track.duration == Duration.zero) return false;
+    final matching = _discovery.providers.where(
+      (p) => p.capabilities.providerId == track.providerId,
+    );
+    if (matching.isEmpty) {
+      return track.providerId == 'internet_archive' ||
+          track.providerId == 'jamendo' ||
+          track.providerId == 'opensubsonic';
+    }
+    return matching.first.capabilities.supportsOfflineDownloads;
+  }
+
   Future<void> downloadTrackForOffline(Track track) async {
     final uri = track.sourceUri;
     if (uri == null ||
@@ -1471,6 +1619,12 @@ class SoundBloomShellController extends ChangeNotifier
     }
     if (track.providerId == 'radio_browser' || track.duration == Duration.zero) {
       _statusMessage = 'Live broadcast radio cannot be saved as a finite file.';
+      notifyListeners();
+      return;
+    }
+    if (!canDownloadOffline(track)) {
+      _statusMessage =
+          'Offline download is disabled for ${track.providerId} streams.';
       notifyListeners();
       return;
     }

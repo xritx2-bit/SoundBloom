@@ -507,6 +507,30 @@ class BackendSecurityTests(unittest.TestCase):
             self.assertEqual(state["rolled_back"], 1)
             self.assertEqual(state["closed"], 2)
 
+    def test_serverless_production_rejects_local_sqlite_and_local_storage(self) -> None:
+        from storage_adapter import WorkshopObjectStorage
+
+        with (
+            patch.object(soundbloom_main, "ENV", "production"),
+            patch.dict(
+                os.environ,
+                {
+                    "VERCEL": "1",
+                    "SOUNDBLOOM_ENV": "production",
+                    "SOUNDBLOOM_DATABASE_URL": "",
+                    "SUPABASE_URL": "",
+                    "SUPABASE_SERVICE_ROLE_KEY": "",
+                },
+            ),
+        ):
+            with self.assertRaises(RuntimeError), soundbloom_main.db_session():
+                pass
+            store = WorkshopObjectStorage()
+            payload = '{"schemaVersion":2}'
+            digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            with self.assertRaises(RuntimeError):
+                store.put_theme("theme_serverless_1", payload, digest)
+
 
 if __name__ == "__main__":
     unittest.main()

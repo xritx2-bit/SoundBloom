@@ -138,6 +138,14 @@ class AudioEngineController {
     if (deviceId != null) {
       final saved = storage?.getDevicePreference(deviceId);
       if (saved != null) {
+        updateDspConfig(
+          _dspConfig.copyWith(
+            bypass: saved.dspBypassed,
+            preampDb: saved.preampDb,
+            balance: saved.balance,
+            crossfeedEnabled: saved.crossfeedEnabled,
+          ),
+        );
         setOutputMode(
           exclusive: saved.wasapiExclusive,
           bitPerfect: saved.bitPerfectRequested,
